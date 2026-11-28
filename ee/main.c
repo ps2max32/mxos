@@ -1027,6 +1027,7 @@ static int card_ready(void) {
   return 0;
 }
 
+#ifndef MXOS_BUNDLE
 /* the IOP reset, with the ROM's card drivers: 0 when it reads the card */
 static int rom_card(void) {
   return mx_iop_reset("") < 0 || mx_iop_load_module("rom0:SIO2MAN") < 0 ||
@@ -1035,7 +1036,46 @@ static int rom_card(void) {
              ? -1
              : 0;
 }
+#endif
 
+#ifdef MXOS_BUNDLE
+/* make bundle (a USB release, started by a loader): the modules are in the
+   kernel's ELF, a segment of their own below the kernel (the Makefile's
+   bundle.S), loaded by the loader with the kernel and read here once, at
+   the boot: the VM takes that memory after it. No IOP reset after that
+   (the USB drivers are loaded once): an IOP that has to be set up again
+   stops the kernel with a message. */
+struct bundle_mod {
+  const char *name;
+  const u8 *start;
+  u32 size;
+};
+extern const struct bundle_mod mx_bundle[];
+static int bundle_read KEPT;
+static int read_all(void) {
+  if (bundle_read) {
+    con_log(CON_RED, "the IOP's modules are loaded once in this release: it cannot be set up again");
+    con_log(CON_RED, "switch the console off and on");
+    return -1;
+  }
+  for (u32 i = 0; i < NMODULES; i++) {
+    modules[i].size = 0;
+    for (const struct bundle_mod *b = mx_bundle; b->name; b++)
+      if (!strcmp(b->name, module_names[i]))
+        modules[i].start = b->start, modules[i].size = b->size;
+    if (!modules[i].size && !OPTIONAL(i)) {
+      con_log(CON_RED, "IOP module %s: not in this kernel", module_names[i]);
+      return -1;
+    }
+  }
+  bundle_read = 1;
+  return 0;
+}
+static int read_modules(void) {
+  status_state(ST_BOOT, "IOP modules");
+  return read_all();
+}
+#else
 static int read_all(void) {
   u8 *to = MODULE_MEM;
   for (u32 i = 0; i < NMODULES; i++) {
@@ -1087,6 +1127,7 @@ static int read_modules(void) {
   }
   return read_all();
 }
+#endif
 
 static int load(u32 i, const char *args, u32 args_len) {
   int res = 0;
@@ -1826,7 +1867,11 @@ int main(int argc, char **argv) {
       n = 0;
     memcpy(module_dir, boot_path, n);
     module_dir[n] = 0;
+#ifdef MXOS_BUNDLE
+    if (!n) /* its modules are its own: the directory is only its settings' */
+#else
     if (!n || !card_ready())
+#endif
       strcpy(module_dir, MODULE_DIR);
     /* the settings (kernel version 27) through the loader's IOP, which
        reads the kernel's directory */
@@ -1858,6 +1903,23 @@ int main(int argc, char **argv) {
     status_state(ST_BOOT, "failed");
     stopped();
   }
+#ifdef MXOS_BUNDLE
+  /* the loader's name of a USB drive (mass:, mass0:) is usb0: with the
+     kernel's drivers (bdm) */
+  if (!strncmp(module_dir, "mass", 4)) {
+    u32 c = 4;
+    while (module_dir[c] && module_dir[c] != ':')
+      c++;
+    char d[sizeof module_dir];
+    u32 rest = (u32)strlen(module_dir + c);
+    if (module_dir[c] && rest + 5 <= sizeof d) {
+      memcpy(d, "usb0", 4);
+      memcpy(d + 4, module_dir + c, rest + 1);
+      memcpy(module_dir, d, rest + 5);
+      con_log(CON_GREY, "its directory: %s", module_dir);
+    }
+  }
+#endif
   pad_usb_start();
   /* mx OS plan 4e: the VM, the kernel's from its boot; the devices
      watched; the swap file attached when its device is there */

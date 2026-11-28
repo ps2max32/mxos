@@ -84,6 +84,41 @@ all: $(OUT)/MXKERNEL.ELF $(OUT)/iop/mxroot.irx modules
 modules: $(MODULES:%=$(OUT)/MXOS/%.irx) $(OUT)/MXOS/ps2link.irx $(OUT)/MXOS/chime.irx
 emu:
 	$(MAKE) EMU=1 OUT=$(OUT)-emu $(OUT)-emu/mxkernel.elf
+# make bundle: the kernel with its IOP modules in its ELF (a release on a USB
+# stick, started by a loader: no memory card), $(OUT)-bundle/MXKERNEL.ELF. The
+# modules are a segment of their own at BUNDLE_AT, below the kernel, read
+# from there once at the boot (ee/main.c, MXOS_BUNDLE)
+bundle:
+	$(MAKE) BUNDLE=1 OUT=$(OUT)-bundle $(OUT)-bundle/MXKERNEL.ELF
+BUNDLE_AT = 0x01400000
+# in the order the kernel loads them (ee/main.c's module_names)
+BUNDLE_MODULES = chime poweroff mxdev9 mxeth mxnet mxfast ioptrap ps2link sio2man mxmc mcserv padman \
+                 libsd mxsnd mxio mxsock usbd mxpad bdm bdmfs_fatfs usbmass_bd mx4sio_bd mxata mxswap
+ifdef BUNDLE
+CFLAGS += -DMXOS_BUNDLE
+OBJS_BUNDLE = $(OUT)/obj/bundle.o
+$(OUT)/bundle.S: Makefile $(BUNDLE_MODULES:%=$(OUT)/MXOS/%.irx)
+	@mkdir -p $(dir $@)
+	{ echo '/* made by the Makefile (make bundle): the IOP modules */'; \
+	  echo '.section .bundle, "a"'; \
+	  for m in $(BUNDLE_MODULES); do \
+	    echo ".balign 64"; echo "m_$$m:"; echo ".incbin \"$(OUT)/MXOS/$$m.irx\""; echo "e_$$m:"; \
+	  done; \
+	  echo '.section .rodata.bundle, "a"'; echo '.balign 4'; echo '.globl mx_bundle'; echo 'mx_bundle:'; \
+	  for m in $(BUNDLE_MODULES); do echo ".word n_$$m, m_$$m, e_$$m - m_$$m"; done; \
+	  echo '.word 0, 0, 0'; \
+	  for m in $(BUNDLE_MODULES); do echo "n_$$m: .asciz \"$$m\""; done; } > $@
+$(OUT)/obj/bundle.o: $(OUT)/bundle.S
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+# resident.ld with a third segment, the modules', at BUNDLE_AT
+$(OUT)/bundle.ld: ee/resident.ld Makefile
+	@mkdir -p $(dir $@)
+	sed -e 's|^  spr : ORIGIN = 0x70000000, LENGTH = 16K$$|&\n  bundle : ORIGIN = $(BUNDLE_AT), LENGTH = 0x00800000|' \
+	    -e 's|^  data PT_LOAD;$$|&\n  bundle PT_LOAD;|' \
+	    -e 's|^  /DISCARD/ :|  .bundle : { KEEP(*(.bundle)) } >bundle :bundle\n&|' $< > $@
+	grep -q '^  bundle PT_LOAD;' $@ && grep -q '^  .bundle :' $@ && grep -q '^  bundle : ORIGIN' $@
+endif
 
 $(OUT)/obj/%.o: ee/%.c ee/mxlink.h $(MX_HDRS)
 	@mkdir -p $(dir $@)
@@ -176,9 +211,10 @@ $(OUT)/mxos-fill.elf: tools/mxos-fill.c $(MX_LIB) $(MX_CRT0)
 # the kernel: maxsdk with the VM
 KERNEL_LIB = $(MAXSDK_OUT)/libmxkern.a
 $(KERNEL_LIB): $(MX_LIB)
-$(OUT)/mxkernel.elf: MX_LD = ee/resident.ld
-$(OUT)/mxkernel.elf: $(OBJS) $(KERNEL_LIB) $(MX_CRT0) ee/resident.ld
-	$(call link,$@,$(KERNEL_LDFLAGS) $(MX_CRT0) $(OBJS) $(KERNEL_LIB))
+KERNEL_LD = $(if $(BUNDLE),$(OUT)/bundle.ld,ee/resident.ld)
+$(OUT)/mxkernel.elf: MX_LD = $(KERNEL_LD)
+$(OUT)/mxkernel.elf: $(OBJS) $(OBJS_BUNDLE) $(KERNEL_LIB) $(MX_CRT0) $(KERNEL_LD)
+	$(call link,$@,$(KERNEL_LDFLAGS) $(MX_CRT0) $(OBJS) $(OBJS_BUNDLE) $(KERNEL_LIB))
 	tools/wait-stack-check.sh $(LLVM) $@ || { rm -f $@; exit 1; }
 
 # the name ps2link has on the PS2's storage
