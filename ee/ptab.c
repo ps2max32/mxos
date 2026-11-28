@@ -29,6 +29,7 @@ struct ptab {
   u32 space; /* its VM's address space (vm.c's number), 0: none of its own */
   char name[48];
   char cwd[MX_FIO_CWD_MAX]; /* its working directory (kernel version 40) */
+  u8 split; /* its core's fast part is pages of its space (exec.c's core_split) */
 };
 static struct ptab tab[PTAB_N] KEPT;
 static u32 seq KEPT;
@@ -95,6 +96,11 @@ void ptab_core(int proc, u32 lo, u32 fast, u32 hi) {
   if (e)
     e->core_lo = lo, e->fast_lo = fast, e->core_hi = hi;
 }
+void ptab_split(int proc, int split) {
+  struct ptab *e = find(proc);
+  if (e)
+    e->split = (u8)split;
+}
 void ptab_space(int proc, u32 space) {
   struct ptab *e = find(proc);
   if (e)
@@ -128,14 +134,16 @@ int ptab_memory(struct mx_proc_mem *m, int max) {
   }
   for (int i = 0; i < np; i++) {
     struct ptab *e = find(info[i].id);
-    u32 core = e ? (e->core_hi - e->core_lo) / MX_VM_PAGE : 0, pinned = 0, paged = 0;
+    /* a core split into pages: its interrupt part only; the rest is paged */
+    u32 core = e ? ((e->split ? e->fast_lo : e->core_hi) - e->core_lo) / MX_VM_PAGE : 0;
+    u32 pinned = 0, paged = 0;
     if (e && e->space)
       mx__vm_frames_of(e->space, cores, ncores, &pinned, &paged);
     others += core + pinned;
     if (n < max) {
       m[n].id = info[i].id, m[n].state = info[i].state, m[n].flags = info[i].flags;
       m[n].core = core, m[n].pinned = pinned, m[n].paged = paged;
-      m[n].fast = e && e->core_hi > e->fast_lo ? (e->core_hi - e->fast_lo) / MX_VM_PAGE : 0;
+      m[n].fast = e && !e->split && e->core_hi > e->fast_lo ? (e->core_hi - e->fast_lo) / MX_VM_PAGE : 0;
       n++;
     }
   }

@@ -236,6 +236,8 @@ void kproc_side_end(void);
 int kproc_side(void);
 u32 kproc_switches(void);
 u32 kproc_side_runs(int proc);
+void kproc_side_split(int proc, u32 va);
+int ksched_proc_stacks(int proc, u32 *r, int max);
 void end_cleanup(void);
 u32 end_vu_busy(void); /* VPU_STAT when a VU stayed busy at the end (0: none), once */
 void end_kernel_clients(void); /* main.c */
@@ -374,6 +376,7 @@ void ptab_start(int proc, int parent, const char *path, const char *cwd);
 const char *ptab_cwd(int proc);
 void ptab_cwd_set(int proc, const char *dir);
 void ptab_core(int proc, u32 lo, u32 fast, u32 hi);
+void ptab_split(int proc, int split);
 void ptab_state(int proc, int state);
 void ptab_service(int proc);
 void ptab_shell(int proc);

@@ -548,6 +548,21 @@ int ksched_set_proc(int id, int proc) {
   return 0;
 }
 
+/* the stacks of proc's threads, [lo, hi) pairs into r, at most max: how
+   many (mx OS plan step 6: they stay resident while it is not in front) */
+int ksched_proc_stacks(int proc, u32 *r, int max) {
+  int n = 0;
+  int was = mx_di();
+  for (int i = 1; i <= NTHREADS && n < max; i++)
+    if (th[i].state != T_FREE && th[i].proc == proc && th[i].stack && th[i].stack_size) {
+      r[2 * n] = (u32)(uintptr_t)th[i].stack;
+      r[2 * n + 1] = r[2 * n] + th[i].stack_size;
+      n++;
+    }
+  mx_irq_restore(was);
+  return n;
+}
+
 int ksched_thread_proc(int id) {
   struct kth *t = thread(id);
   return t ? t->proc : -1;

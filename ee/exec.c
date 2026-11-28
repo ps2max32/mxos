@@ -172,6 +172,7 @@ static u32 *mxk_note(int fd, const struct phdr *ph, u32 n, u32 *heap, u32 *versi
 /* The core's run: the ASID set and the TLB written, before the load. 0, or
    -1: the program at its own addresses. */
 static u32 core_phys; /* where its run is */
+static u32 core_fast; /* the address of its core's fast part (mx OS plan step 6) */
 static int core_vm;    /* the program has VM segments */
 static u32 mem_top(void);
 /* phase 3a (below, exec_park): parked programs with VM, and the core of
@@ -266,6 +267,10 @@ struct park_slot {
                  it did not start (a service's spawn) */
   int service; /* it stays beside every program in front (proc_service) */
   u32 asid, core_off, core_end, core_phys, frames_hi, core_slots;
+  u32 core_fast; /* its fast part from here */
+  int split;     /* that part is pages of its space now (core_split) */
+  int split_due; /* to be split once the next program's space is the live one */
+  u32 hdr;       /* this record's part of the block that stays resident (core_split) */
   struct mx_loader_args largs;
   u8 *state; /* the kernel's state of it, in its core heap */
   struct vm_space *space; /* its VM's address space (vm.c), 0: none */
@@ -334,6 +339,8 @@ static void kvm_front_gone(void) {
     mx__vm_frames_give(core_pin, core_pin_bytes);
   core_pin = 0, core_pin_bytes = 0;
 }
+struct park_slot;
+static void core_split(struct park_slot *q);
 static int kvm_init(const struct mx_vm_config *c) {
   if (!VM_KEPT)
     return mx_vm_init(c);
@@ -351,6 +358,11 @@ static int kvm_init(const struct mx_vm_config *c) {
   mx__vm_space_limit(s, c->frames); /* its frames: at most what it asks for */
   mx__vm_space_switch(s);
   front_space = s;
+  for (int i = 0; i < npark; i++) /* those below it: their fast parts pages now */
+    if (parks[i]->split_due) {
+      parks[i]->split_due = 0;
+      core_split(parks[i]);
+    }
   {
     u32 mx__vm_space_id(const struct vm_space *s);
     ptab_space(ksched_thread_proc(mx_bios_get_thread_id()), mx__vm_space_id(s));
@@ -492,10 +504,61 @@ void exec_park_wait_clear(void) {
 }
 int exec_park_child(void) { return npark ? own_park()->child : 0; }
 /* the command thread, the program started */
+/* mx OS plan step 6, part 5: the fast part of a parked program's core (one
+   that waits or runs beside) becomes pages of its space (maxsdk's vm.c,
+   mx__vm_core_split), which the one in front may have when it needs the
+   frames; in the command thread, once the core's TLB entries are another's
+   (the next program's mapped). Its thread stacks and this record stay. Its
+   calls answered first: the IOP writes the answer where its buffer was. */
+int mx__vm_core_split(struct vm_space *s, u32 va, u32 bytes, u32 phys, const u32 *keep, int nkeep);
+void mx__vm_core_join(struct vm_space *s);
+int mx__sif_sleeper_tid(int i);
+static int calls_of(int proc) {
+  int n = 0;
+  for (int i = 0; i < 8; i++) {
+    int tid = mx__sif_sleeper_tid(i);
+    n += tid > 0 && ksched_thread_proc(tid) == proc;
+  }
+  return n;
+}
+static void core_split(struct park_slot *q) {
+  if (!q->space || q->split || q->core_fast >= q->core_end || !q->proc)
+    return;
+  for (int w = 0; w < 1000 && calls_of(q->proc); w++)
+    mx_sleep_us(1000);
+  if (calls_of(q->proc))
+    return; /* still waits for the IOP: whole */
+  static u32 keep[2 * 26];
+  int n = ksched_proc_stacks(q->proc, keep + 2, 25);
+  keep[0] = (u32)(uintptr_t)q->blk, keep[1] = keep[0] + q->hdr;
+  if (mx__vm_core_split(q->space, q->core_fast, q->core_end - q->core_fast,
+                        q->core_phys + (q->core_fast - LOW), keep, n + 1) < 0)
+    return;
+  q->split = 1;
+  if (q->beside)
+    kproc_side_split(q->proc, q->core_fast);
+  ptab_split(q->proc, 1);
+  con_log(CON_GREY, "  process %d: its core's fast part (%u KiB) as pages, %d stacks kept", q->proc,
+          (q->core_end - q->core_fast) >> 10, n);
+}
+/* back in front: its fast part whole again where it was, before its core
+   is mapped and its state read */
+static void core_join(struct park_slot *q) {
+  if (!q->split)
+    return;
+  u32 t0 = mx_count();
+  mx__vm_core_join(q->space);
+  q->split = 0;
+  con_log(CON_GREY, "  process %d: its core whole again (%u us)", q->proc, (mx_count() - t0) / (MX_EE_HZ / 1000000));
+  kproc_side_split(q->proc, 0);
+  ptab_split(q->proc, 0);
+}
+
 void exec_park_started(void) {
   park.child = end_proc_front();
   if (park.waiter)
     mx_bios_wakeup_thread(park.waiter);
+  park.split_due = 1; /* at the next program's kvm_init: its space live, not this one's */
 }
 
 /* ---- a service (kernel version 18): it stays beside each program in front -- */
@@ -607,6 +670,7 @@ int exec_park(int beside) {
   ptab_state(q->proc, beside ? MX_PROC_BESIDE : MX_PROC_WAITING);
   q->asid = mx__asid, q->core_off = mx__core_off, q->core_end = core_end;
   q->core_phys = core_phys, q->frames_hi = frames_hi, q->core_slots = core_slots;
+  q->core_fast = core_fast, q->split = 0, q->split_due = 0, q->hdr = n_slot + n_end + n_side;
   q->largs = largs;
   end_state_save(q->state);
   park_done = 0, q->waiter = 0, q->child = 0, q->service = 0;
@@ -628,6 +692,7 @@ int exec_park(int beside) {
 void exec_unpark(int status) {
   int ended = end_proc_front(); /* before its state is the other's */
   kvm_front_gone();
+  core_join(&park);
   int side = 0;
   if (park.beside) {
     side = kproc_side();
@@ -651,6 +716,7 @@ void exec_unpark(int status) {
   user_tid = park.tid, shell = park.shell, on_libmxk = 1, core_moved = 1;
   core_vm = park.space != 0;
   core_end = park.core_end, core_phys = park.core_phys, frames_hi = park.frames_hi;
+  core_fast = park.core_fast;
   largs = park.largs;
   /* its address space in front again */
   if (park.space) {
@@ -773,6 +839,7 @@ int exec_front_switch(int proc, char *path) {
   ptab_state(q->proc, MX_PROC_WAITING);
   q->asid = mx__asid, q->core_off = mx__core_off, q->core_end = core_end;
   q->core_phys = core_phys, q->frames_hi = frames_hi, q->core_slots = core_slots;
+  q->core_fast = core_fast, q->split = 0, q->hdr = n_slot + n_end + n_side;
   q->largs = largs;
   end_state_save(q->state);
   q->side_rec = win + n_slot + n_end;
@@ -781,6 +848,7 @@ int exec_front_switch(int proc, char *path) {
   memcpy(q->path, path, sizeof q->path);
   q->on = 1;
   /* proc in front: as exec_unpark, without the end of a child */
+  core_join(t); /* before its record and state are read */
   if (t->beside)
     kproc_side_front(proc);
   mx__asid_set(t->asid);
@@ -801,6 +869,7 @@ int exec_front_switch(int proc, char *path) {
   user_tid = t->tid, shell = t->shell, on_libmxk = 1, core_moved = 1;
   core_vm = t->space != 0;
   core_end = t->core_end, core_phys = t->core_phys, frames_hi = t->frames_hi;
+  core_fast = t->core_fast;
   largs = t->largs;
   front_space = 0;
   if (t->space) {
@@ -817,6 +886,7 @@ int exec_front_switch(int proc, char *path) {
   ptab_state(proc, MX_PROC_FRONT);
   memcpy(path, t->path, sizeof t->path);
   mx__phys_free(t->blk); /* its heap is the live one again */
+  core_split(q); /* the paused one's entries and space are another's now: its fast part pages */
   return 0;
 }
 
@@ -1295,6 +1365,7 @@ int exec_elf(int argc, const char *args, u32 args_len) {
   ptab_start(proc, npark ? park.proc : 0, path, dir);
   if (shell)
     ptab_shell(proc);
+  core_fast = fast;
   if (core_moved)
     ptab_core(proc, core_phys, core_phys + (fast - LOW), core_phys + (core_end - LOW));
   end_snapshot(proc);

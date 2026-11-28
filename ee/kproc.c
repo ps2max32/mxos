@@ -65,6 +65,7 @@ struct side {
   struct kvu0 vu;
   struct vm_space *space; /* its VM's address space (phase 3a), 0: none */
   u32 runs;               /* how often its space was made live (mx OS plan step 6: what wakes it) */
+  u32 split_va;           /* its core's fast part is pages from here (vm.c's own refills), 0: not */
   /* its part of the kernel's state while another's is live, the other's
      while its own is (end_state_swap) */
   u8 ps[SIDE_STATE] __attribute__((aligned(16)));
@@ -150,9 +151,16 @@ u32 mx__core_pa(u32 va) {
   if (loaded < 0)
     return 0;
   struct side *d = sides[loaded];
-  if (mx__asid != d->asid || va < 0x00100000u || va >= d->own_end)
+  if (mx__asid != d->asid || va < 0x00100000u || va >= d->own_end || (d->split_va && va >= d->split_va))
     return 0;
   return va + d->core_off;
+}
+
+/* exec.c: process proc's core is pages from va on (0: whole again) */
+void kproc_side_split(int proc, u32 va) {
+  int i = side_of(proc);
+  if (i >= 0)
+    sides[i]->split_va = va;
 }
 
 /* the last one beside (0: none) */
