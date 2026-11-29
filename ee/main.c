@@ -1014,8 +1014,13 @@ static int module_open(u32 i) {
   return mx_fio_open(path, MX_FIO_RDONLY);
 }
 
-/* Can the card be read now? The first access takes the card a while. */
+/* Can the card be read now? The first access takes the card a while. The
+   bundle has no module files in its directory, which its boot waited for
+   (bundle_settings). */
 static int card_ready(void) {
+#ifdef MXOS_BUNDLE
+  return 1;
+#endif
   for (int i = 0; i < 20; i++) {
     int fd = module_open(0);
     if (fd >= 0) {
@@ -1039,6 +1044,60 @@ static int rom_card(void) {
 #endif
 
 #ifdef MXOS_BUNDLE
+void kvideo_setting(void);
+int ksetting_get(const char *key, char *value, u32 room);
+int ksetting_set(const char *key, const char *value);
+static void read_conf(void);
+/* The settings again from the kernel's directory once its own drivers read
+   it: a loader resets the IOP before it starts a program (wLaunchELF), so
+   the first start's read through the loader's IOP found no USB drive. The
+   stick is waited for (at most 15 s); without a SETTINGS.DAT the release's
+   own: DHCP, 1080i, the shell in MXSHELL/, the system folder the one above
+   the kernel's. Before the video and the network are set up. */
+static void bundle_settings(void) {
+  char dir[sizeof module_dir];
+  u32 n = (u32)strlen(module_dir);
+  memcpy(dir, module_dir, n + 1);
+  if (n > 1 && dir[n - 1] == '/' && dir[n - 2] != ':')
+    dir[n - 1] = 0;
+  int found = 0;
+  for (int i = 0; i < 150 && !found; i++) {
+    int fd = mx_fio_dopen(dir);
+    if (fd >= 0) {
+      mx_fio_dclose(fd);
+      found = 1;
+    } else
+      mx_delay_us(100000);
+  }
+  if (!found)
+    con_log(CON_RED, "%s: not there (no USB drive?)", dir);
+  settings_load(module_dir);
+  read_conf();
+  char v[MX_SETTING_VALUE];
+  if (ksetting_get("system.root", v, sizeof v) <= 0) {
+    /* usb0:/PS2MAX/MXOS/ -> usb0:/PS2MAX */
+    u32 k = n > 0 ? n - 1 : 0;
+    while (k && module_dir[k - 1] != '/' && module_dir[k - 1] != ':')
+      k--;
+    if (k > 1 && module_dir[k - 1] == '/' && module_dir[k - 2] != ':')
+      k--;
+    if (k && k < sizeof v) {
+      memcpy(v, module_dir, k);
+      v[k] = 0;
+      ksetting_set("system.root", v);
+    }
+  }
+  static const char *const defaults[][2] = {
+      {"shell.path", "MXSHELL/MXSHELL.ELF"}, {"net.mode", "dhcp"},
+      {"video.mode", "1080i"},               {"video.out", "component"},
+      {"video.confirm", "1080i component"},
+  };
+  for (u32 i = 0; i < sizeof defaults / sizeof defaults[0]; i++)
+    if (ksetting_get(defaults[i][0], v, sizeof v) <= 0)
+      ksetting_set(defaults[i][0], defaults[i][1]);
+  kvideo_setting();
+}
+
 /* make bundle (a USB release, started by a loader): the modules are in the
    kernel's ELF, a segment of their own below the kernel (the Makefile's
    bundle.S), loaded by the loader with the kernel and read here once, at
@@ -1912,13 +1971,18 @@ int main(int argc, char **argv) {
       c++;
     char d[sizeof module_dir];
     u32 rest = (u32)strlen(module_dir + c);
-    if (module_dir[c] && rest + 5 <= sizeof d) {
-      memcpy(d, "usb0", 4);
-      memcpy(d + 4, module_dir + c, rest + 1);
-      memcpy(module_dir, d, rest + 5);
+    /* wLaunchELF's argv[0] is mass:PS2MAX/...: the drive's root needs its '/' */
+    int slash = module_dir[c] && module_dir[c + 1] != '/';
+    if (module_dir[c] && rest + 5 + (u32)slash <= sizeof d) {
+      memcpy(d, "usb0:", 5);
+      if (slash)
+        d[5] = '/';
+      memcpy(d + 5 + slash, module_dir + c + 1, rest);
+      memcpy(module_dir, d, rest + 5 + (u32)slash);
       con_log(CON_GREY, "its directory: %s", module_dir);
     }
   }
+  bundle_settings();
 #endif
   pad_usb_start();
   /* mx OS plan 4e: the VM, the kernel's from its boot; the devices
