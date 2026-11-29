@@ -377,6 +377,16 @@ const char *ptab_cwd(int proc);
 void ptab_cwd_set(int proc, const char *dir);
 void ptab_core(int proc, u32 lo, u32 fast, u32 hi);
 void ptab_split(int proc, int split);
+void ptab_build_id(int proc, const u8 *id);
+void ptab_perf(int proc, u32 *core_lo, u32 *core_hi, u32 *fast_lo, u8 *id, char *path, u32 room);
+/* kperf.c: the sampling profiler (kernel version 54) */
+struct mx_perf_conf;
+void kperf_vblank(void);
+void kirq_vec_write(u32 at, const u32 *code, u32 bytes);
+void kperf_exec(int proc, u32 asid, const char *path);
+void kperf_end(int proc);
+int kperf_start(const struct mx_perf_conf *c);
+int kperf_stop(void);
 void ptab_state(int proc, int state);
 void ptab_service(int proc);
 void ptab_shell(int proc);

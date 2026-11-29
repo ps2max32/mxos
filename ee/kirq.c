@@ -233,6 +233,9 @@ static void kvec_write(u32 at, const u32 *code, u32 bytes) {
   kcall4((u32)(uintptr_t)code, at, 6, bytes);
 }
 
+/* the profiler's counter vector (kperf.c): code at physical at, whole lines */
+void kirq_vec_write(u32 at, const u32 *code, u32 bytes) { kvec_write(at, code, bytes); }
+
 /* the vector's code and its size */
 static const u32 *kvec_code(int i, u32 *bytes) {
   const u32 *s = i == 2 ? kvec_irq : kvec_exc, *e = i == 2 ? kvec_irq_end : kvec_exc_end;

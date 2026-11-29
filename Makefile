@@ -67,7 +67,7 @@ CFLAGS += $(if $(MODULE_DIR),-DMODULE_DIR='"$(MODULE_DIR)"')
 CFLAGS += $(if $(KBIOS_GONE),-DKBIOS_GONE=$(KBIOS_GONE))
 
 SRCS = main.c cmd.c exec.c con.c font.c tlb.c pad.c home.c end.c notrace.c kirq.c ksched.c kproc.c kmsg.c klog.c kvideo.c \
-       ptab.c dev.c swap.c settings.c time.c net.c kpic.c
+       ptab.c dev.c swap.c settings.c time.c net.c kpic.c kperf.c
 # the IOP modules, in $(OUT)/MXOS: files of the memory card (mc0:/MXOS)
 MODULES = poweroff mxdev9 mxeth mxnet mxfast ioptrap sio2man mxmc mcserv padman libsd mxsnd \
           mxio mxsock usbd mxpad bdm bdmfs_fatfs usbmass_bd mx4sio_bd mxata mxswap
@@ -78,7 +78,7 @@ KERNEL_LDFLAGS = --defsym=__mx_text=0x1F00000 --defsym=__mx_data=0x1F80000 --def
                  --defsym=__mx_tables=0x10000 --defsym=__mx_stack_size=0x4000
 
 OBJS = $(SRCS:%.c=$(OUT)/obj/%.o) $(OUT)/obj/hook.o $(OUT)/obj/kirq_s.o $(OUT)/obj/ksched_s.o \
-       $(OUT)/obj/kvu0.o $(OUT)/obj/kreplace_s.o $(OUT)/obj/ksys_s.o $(OUT)/obj/kvec_s.o
+       $(OUT)/obj/kvu0.o $(OUT)/obj/kreplace_s.o $(OUT)/obj/ksys_s.o $(OUT)/obj/kvec_s.o $(OUT)/obj/kperf_s.o
 
 all: $(OUT)/MXKERNEL.ELF $(OUT)/iop/mxroot.irx modules
 modules: $(MODULES:%=$(OUT)/MXOS/%.irx) $(OUT)/MXOS/ps2link.irx $(OUT)/MXOS/chime.irx
@@ -133,6 +133,10 @@ $(OUT)/obj/kreplace_s.o: ee/kreplace.S ee/kreplace.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(OUT)/obj/ksys_s.o: ee/ksys.S
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(OUT)/obj/kperf_s.o: ee/kperf.S ee/kperf.h
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 

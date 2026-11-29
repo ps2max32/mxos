@@ -38,6 +38,8 @@ SECTIONS {
   .vutext : ALIGN(16) { *(.vutext .vutext.*) } >text
 
   .rodata : ALIGN(128) { *(.rodata .rodata.*) *(.rdata) } >text
+  /* its build-id (maxsdk's link), for the profiler's files (kperf.c) */
+  .note.gnu.build-id : ALIGN(4) { __kernel_build_id = .; KEEP(*(.note.gnu.build-id)) } >text
 
   .init_array : ALIGN(16) {
     __init_array_start = .;

@@ -2130,6 +2130,7 @@ void program_ended(void) {
   /* the shell ended by the service: always the restart, as the takeover
      did (without it the next program crashed at once, before its first
      line: something of the shell's went on) */
+  kperf_end(end_proc_front()); /* a profiled program's samples (kperf.c) */
   if (shell_stopped || !iop_kept() || iop_cleanup_checked() < 0) {
     if (shell_stopped)
       launch_cleanup = 1, quiet_end = 1;

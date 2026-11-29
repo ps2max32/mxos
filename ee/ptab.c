@@ -30,6 +30,7 @@ struct ptab {
   char name[48];
   char cwd[MX_FIO_CWD_MAX]; /* its working directory (kernel version 40) */
   u8 split; /* its core's fast part is pages of its space (exec.c's core_split) */
+  u8 build_id[20]; /* its ELF's .note.gnu.build-id (kernel version 54) */
 };
 static struct ptab tab[PTAB_N] KEPT;
 static u32 seq KEPT;
@@ -95,6 +96,30 @@ void ptab_core(int proc, u32 lo, u32 fast, u32 hi) {
   struct ptab *e = find(proc);
   if (e)
     e->core_lo = lo, e->fast_lo = fast, e->core_hi = hi;
+}
+void ptab_build_id(int proc, const u8 *id) {
+  struct ptab *e = find(proc);
+  if (e)
+    memcpy(e->build_id, id, sizeof e->build_id);
+}
+/* for the profiler's file (kperf.c): its core's addresses, its build-id,
+   its path */
+void ptab_perf(int proc, u32 *core_lo, u32 *core_hi, u32 *fast_lo, u8 *id, char *path, u32 room) {
+  struct ptab *e = find(proc);
+  *core_lo = *core_hi = *fast_lo = 0;
+  memset(id, 0, 20);
+  path[0] = 0;
+  if (!e)
+    return;
+  if (e->core_hi > e->core_lo) {
+    *core_lo = 0x00100000u;
+    *core_hi = 0x00100000u + (e->core_hi - e->core_lo);
+    *fast_lo = 0x00100000u + (e->fast_lo - e->core_lo);
+  }
+  memcpy(id, e->build_id, 20);
+  u32 n = (u32)strlen(e->name);
+  const char *s = n >= room ? e->name + (n - room + 1) : e->name;
+  memcpy(path, s, strlen(s) + 1);
 }
 void ptab_split(int proc, int split) {
   struct ptab *e = find(proc);

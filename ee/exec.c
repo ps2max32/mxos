@@ -136,12 +136,16 @@ static u32 core_slots; /* the TLB entries of its core (tlb_core_map) */
    version 9 or later, the core heap it asks for (0: none), and where its
    core's fast part starts (version 38; 0: none, all of it the interrupt
    part). */
+/* its ELF's build-id (.note.gnu.build-id, in the same PT_NOTE: maxsdk's
+   link), 0s without; for the profiler (kperf.c) */
+static u8 note_build_id[20];
 static u32 *mxk_note(int fd, const struct phdr *ph, u32 n, u32 *heap, u32 *version, u32 *fast) {
   u32 *at = 0;
   *heap = *version = *fast = 0;
+  memset(note_build_id, 0, sizeof note_build_id);
   for (u32 i = 0; i < n; i++) {
     const struct phdr *p = &ph[i];
-    u32 w[32];
+    u32 w[64];
     if (p->type != PT_NOTE || p->filesz < 16 || p->filesz > sizeof w ||
         mx_fio_lseek(fd, (s32)p->offset, MX_FIO_SEEK_SET) != (int)p->offset ||
         mx_fio_read(fd, w, p->filesz) != (int)p->filesz)
@@ -152,7 +156,9 @@ static u32 *mxk_note(int fd, const struct phdr *ph, u32 n, u32 *heap, u32 *versi
       if (w[k] != 4 || k + 4 + dw > p->filesz / 4)
         break;
       const u32 *d = &w[k + 4];
-      if (!memcmp(&w[k + 3], "MXK", 4)) {
+      if (!memcmp(&w[k + 3], "GNU", 4) && w[k + 2] == 3 && w[k + 1] == 20)
+        memcpy(note_build_id, d, 20);
+      else if (!memcmp(&w[k + 3], "MXK", 4)) {
         if (w[k + 2] == MXK_NOTE_TYPE && w[k + 1] == 8 && d[0] >= 9 && d[1] >= LOW && d[1] < TOP &&
             !(d[1] & 3)) {
           at = (u32 *)(uintptr_t)d[1];
@@ -691,6 +697,7 @@ int exec_park(int beside) {
    one it was started by is in front again */
 void exec_unpark(int status) {
   int ended = end_proc_front(); /* before its state is the other's */
+  kperf_end(ended); /* its samples, before its end is told */
   kvm_front_gone();
   core_join(&park);
   int side = 0;
@@ -1093,6 +1100,8 @@ static const struct mxk_services kernel = {
     .gfx_gen = end_gfx_gen,
     .proc_in_front = kproc_in_front,
     .proc_event_mask = kmsg_event_mask,
+    .perf_start = kperf_start,
+    .perf_stop = kperf_stop,
     .vm_refill_hist = mx__vm_refill_hist,
     .vm_map_file_flags = mx__vm_map_file_flags,
     .proc_memory = ptab_memory,
@@ -1368,6 +1377,11 @@ int exec_elf(int argc, const char *args, u32 args_len) {
   core_fast = fast;
   if (core_moved)
     ptab_core(proc, core_phys, core_phys + (fast - LOW), core_phys + (core_end - LOW));
+  ptab_build_id(proc, note_build_id);
+  /* the host's profiler run (host:mxperf.txt): read here, while the kernel's
+     calls to the IOP are its own (below the program has them) */
+  if (core_moved)
+    kperf_exec(proc, mx__asid, path);
   end_snapshot(proc);
   on_libmxk = 0;
   kirq_setup_args_clear(); /* SetupThread: not the block of the program before */

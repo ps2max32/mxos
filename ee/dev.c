@@ -140,6 +140,7 @@ static volatile struct mxio_devs *devs(void) { return MX_UNCACHED(&area.d); }
 
 static u32 vblanks;
 static void dev_vblank(void) {
+  kperf_vblank(); /* Count to 64 bits */
   u32 now = mx_count();
   ticks += now - tick_last;
   tick_last = now;
