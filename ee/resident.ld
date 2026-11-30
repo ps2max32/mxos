@@ -128,8 +128,9 @@ SECTIONS {
     *libmxkern.a:image.c.o(.bss .bss.* COMMON)
     . = ALIGN(64);
     __vm_bss_end = .;
-    *home.o(.bss.mx.lines)
+    *home.o(.bss.mx.lines) /* the home menu's upload strip: within a call only */
     . = ALIGN(64);
+    __home_bss_start = .;
     *home.o(.bss .bss.* COMMON)
     . = ALIGN(64);
     __prog_bss_end = .;
@@ -156,6 +157,11 @@ SECTIONS {
 }
 
 ASSERT(_end <= __stack, "the kernel's data leaves no room for its stack")
-ASSERT(__proc_data_end - __proc_data_start + __proc_bss_end - __proc_bss_start <= 4096,
-       "a side's part of the kernel's state is over kproc.c's SIDE_STATE")
+/* a process's copy of the kernel's state (end.c's end_state_save, packed:
+   its __proc_* first, then the rest but the VM's, exception.c's stack and the
+   home menu's strip), in its record in the kernel's memory (exec.c) */
+ASSERT(__proc_data_end - __proc_data_start + __proc_bss_end - __proc_bss_start +
+       __prog_data_end - __vm_data_end + __proc_bss_start - __prog_bss_start +
+       __prog_bss_end - __home_bss_start <= 4608,
+       "a process's copy of the kernel's state is over mxlink.h's KSTATE_MAX")
 ASSERT(__loaded_end <= __mx_top - 0x40000, "the kernel's loaded data reaches where mxboot runs")

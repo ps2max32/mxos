@@ -120,13 +120,13 @@ int end_park(int self, int beside, void *rec);
 u32 end_rec_size(void);
 void end_unpark(void);
 void end_drop(void);
+/* a process's copy of the kernel's state (packed, end.c): at most this
+   (resident.ld checks it) */
+#define KSTATE_MAX 4608
 u32 end_state_size(void);
 void end_state_save(void *to);
 void end_state_load(const void *from);
 void end_state_swap(void *buf);
-u32 end_proc_size(void);
-void end_proc_get(void *buf, const void *copy);
-void end_proc_put(void *copy, const void *buf);
 void end_unpark_beside(void);
 /* kproc.c: a process beside the one in front (step 2e-2) */
 struct vm_space;

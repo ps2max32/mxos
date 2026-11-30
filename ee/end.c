@@ -75,8 +75,8 @@ struct parked {
   u32 nthreads;
   int proc, dropped;        /* proc_now and proc_dropped */
 };
-/* each in the waiting program's own memory (exec_park's record, through
-   MX_PHYS_WIN), mx OS plan step 4b */
+/* each in the waiting program's record (exec_park's, in the kernel's
+   memory: mx OS plan step 9, part 1) */
 static struct parked *parked_at[6];
 static struct parked parked_none; /* `parked` with none: never used for more than a read */
 static int nparked;
@@ -496,20 +496,49 @@ void end_drop(void) {
   nparked--;
 }
 
-/* The kernel's state of a program (resident.ld): its size, kept and put back */
+/* The kernel's state of a program (resident.ld), kept while it is not in
+   front and put back (mx OS plan step 9, part 1): a packed copy in its
+   record in the kernel's memory (exec.c), its __proc_* first, so that a
+   process beside exchanges that first part alone (end_state_swap). Not in
+   it: the VM's (its spaces are kept as they are), exception.c's stack (in
+   use within an exception only) and the home menu's strip (within a call
+   only). Parking needs the VM at the boot (exec.c): without it the VM's
+   state would be a program's too. */
+extern char __proc_data_start[], __proc_data_end[], __proc_bss_start[], __proc_bss_end[];
+extern char __home_bss_start[];
+#define PROC_D ((u32)(__proc_data_end - __proc_data_start))
+#define PROC_B ((u32)(__proc_bss_end - __proc_bss_start))
+static char *const parts[][2] = {
+    {__proc_data_start, __proc_data_end}, {__proc_bss_start, __proc_bss_end},
+    {__vm_data_end, __prog_data_end},     {__prog_bss_start, __proc_bss_start},
+    {__home_bss_start, __prog_bss_end},
+};
+#define NPARTS (sizeof parts / sizeof parts[0])
 u32 end_state_size(void) {
-  return (u32)(__prog_data_end - __prog_data_start) + (u32)(__prog_bss_end - __prog_bss_start);
+  u32 n = 0;
+  for (u32 i = 0; i < NPARTS; i++)
+    n += (u32)(parts[i][1] - parts[i][0]);
+  return n;
 }
 void end_state_save(void *to) {
-  u32 d = (u32)(__prog_data_end - __prog_data_start);
-  copy_but_vm(to, (const u8 *)__prog_data_start, __prog_data_start, __prog_data_end,
-              __vm_data_start, __vm_data_end);
-  copy_but_vm((u8 *)to + d, (const u8 *)__prog_bss_start, __prog_bss_start, __prog_bss_end,
-              __vm_bss_start, __vm_bss_end);
+  u8 *c = to;
+  for (u32 i = 0; i < NPARTS; i++) {
+    u32 n = (u32)(parts[i][1] - parts[i][0]);
+    memcpy(c, parts[i][0], n);
+    c += n;
+  }
+}
+void end_state_load(const void *from) {
+  const u8 *c = from;
+  for (u32 i = 0; i < NPARTS; i++) {
+    u32 n = (u32)(parts[i][1] - parts[i][0]);
+    memcpy(parts[i][0], c, n);
+    c += n;
+  }
 }
 /* A process beside the one in front (kproc.c): its part of the state
-   (__proc_*), kept in the kernel's memory (its side record, packed: the
-   data, then the bss) and exchanged with the live one at a switch. */
+   (__proc_*, the copy's first bytes) exchanged with the live one at a
+   switch. */
 static void swap_words(u32 *a, u32 *b, u32 bytes) {
   for (u32 i = 0; i < bytes / 4; i++) {
     u32 t = a[i];
@@ -517,33 +546,8 @@ static void swap_words(u32 *a, u32 *b, u32 bytes) {
     b[i] = t;
   }
 }
-extern char __proc_data_start[], __proc_data_end[], __proc_bss_start[], __proc_bss_end[];
-#define PROC_D ((u32)(__proc_data_end - __proc_data_start))
-#define PROC_B ((u32)(__proc_bss_end - __proc_bss_start))
-u32 end_proc_size(void) { return PROC_D + PROC_B; }
 void end_state_swap(void *buf) {
   u8 *c = buf;
   swap_words((u32 *)__proc_data_start, (u32 *)c, PROC_D);
   swap_words((u32 *)__proc_bss_start, (u32 *)(c + PROC_D), PROC_B);
-}
-/* that part of a whole copy (end_state_save's) into buf, and back */
-static u8 *proc_in(const void *copy, int bss) {
-  u32 d = (u32)(__prog_data_end - __prog_data_start);
-  return (u8 *)copy + (bss ? d + (u32)(__proc_bss_start - __prog_bss_start)
-                           : (u32)(__proc_data_start - __prog_data_start));
-}
-void end_proc_get(void *buf, const void *copy) {
-  memcpy(buf, proc_in(copy, 0), PROC_D);
-  memcpy((u8 *)buf + PROC_D, proc_in(copy, 1), PROC_B);
-}
-void end_proc_put(void *copy, const void *buf) {
-  memcpy(proc_in(copy, 0), buf, PROC_D);
-  memcpy(proc_in(copy, 1), (const u8 *)buf + PROC_D, PROC_B);
-}
-void end_state_load(const void *from) {
-  u32 d = (u32)(__prog_data_end - __prog_data_start);
-  copy_but_vm((u8 *)__prog_data_start, from, __prog_data_start, __prog_data_end, __vm_data_start,
-              __vm_data_end);
-  copy_but_vm((u8 *)__prog_bss_start, (const u8 *)from + d, __prog_bss_start, __prog_bss_end,
-              __vm_bss_start, __vm_bss_end);
 }

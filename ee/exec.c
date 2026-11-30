@@ -258,7 +258,7 @@ static int core_place(u32 end, u32 heap) {
    mx_loader_launch from a program whose core is at a run of its own and
    without VM (mxshell): it stays. Its other threads are suspended and its
    interrupt handlers taken from the BIOS (end_park), the kernel's state of it
-   kept in its own core heap; the other's run goes below its own. At the
+   kept in its record (the kernel's memory); the other's run goes below its own. At the
    other's end it is mapped again, its kernel state put back, its handlers
    added again, and its call returns the other's exit status. */
 /* A stack of them (since 2026-11-12): a service at the bottom, and
@@ -276,21 +276,52 @@ struct park_slot {
   u32 core_fast; /* its fast part from here */
   int split;     /* that part is pages of its space now (core_split) */
   int split_due; /* to be split once the next program's space is the live one */
-  u32 hdr;       /* this record's part of the block that stays resident (core_split) */
   struct mx_loader_args largs;
-  u8 *state; /* the kernel's state of it, in its core heap */
+  u8 *state; /* the kernel's state of it (end_state_save) */
+  void *end_rec; /* its end.c part */
   struct vm_space *space; /* its VM's address space (vm.c), 0: none */
   void *core_pin;         /* its core, when frames of the VM's pool */
   u32 core_pin_bytes;
-  void *blk; /* this record's block in its core heap (freed at exec_unpark) */
+  void *blk; /* this record's block (rec_pool; freed at exec_unpark) */
   void *side_rec; /* its kproc.c part; with vu_kept its VU0 registers (step 4d) */
   int vu_kept;
   char path[256]; /* its path, the kernel's "Last" again when it is in front */
 };
-/* Each a record in the waiting program's own core heap (mx OS plan step
-   4b): this slot, end.c's and kproc.c's part, and the copy of its kernel
-   state; reached through MX_PHYS_WIN, so under any ASID. */
+/* Each a record in the kernel's memory (mx OS plan step 9, part 1; before,
+   step 4b: in the waiting program's own core heap, with a whole copy of the
+   kernel's state): this slot, end.c's and kproc.c's part, and the packed
+   copy of its kernel state (end_state_save), so that nothing of a process
+   that is not in front needs its own memory to be there. */
 static struct park_slot *parks[MAX_PARK];
+#define REC_BYTES 6656
+static u8 rec_pool[MAX_PARK][REC_BYTES] __attribute__((aligned(64)));
+static u8 rec_used[MAX_PARK];
+/* a record: slot, end.c's part, kproc.c's part, the state; 0 when none is
+   free (cannot be: as many as parks) or it does not fit (a build's check) */
+static struct park_slot *rec_new(void) {
+  u32 n_slot = (sizeof(struct park_slot) + 63) & ~63u, n_end = end_rec_size();
+  u32 n_side = kproc_rec_size(), n_state = end_state_size();
+  if (n_slot + n_end + n_side + n_state > REC_BYTES || n_state > KSTATE_MAX)
+    return 0;
+  for (int i = 0; i < MAX_PARK; i++)
+    if (!rec_used[i]) {
+      rec_used[i] = 1;
+      u8 *b = rec_pool[i];
+      struct park_slot *q = (struct park_slot *)b;
+      memset(q, 0, sizeof *q);
+      q->blk = b;
+      q->end_rec = b + n_slot;
+      q->side_rec = b + n_slot + n_end;
+      q->state = b + n_slot + n_end + n_side;
+      return q;
+    }
+  return 0;
+}
+static void rec_free(void *blk) {
+  for (int i = 0; i < MAX_PARK; i++)
+    if (blk == rec_pool[i])
+      rec_used[i] = 0;
+}
 static struct park_slot park_none; /* `park` with none waiting */
 static int npark;
 
@@ -534,11 +565,10 @@ static void core_split(struct park_slot *q) {
     mx_sleep_us(1000);
   if (calls_of(q->proc))
     return; /* still waits for the IOP: whole */
-  static u32 keep[2 * 26];
-  int n = ksched_proc_stacks(q->proc, keep + 2, 25);
-  keep[0] = (u32)(uintptr_t)q->blk, keep[1] = keep[0] + q->hdr;
+  static u32 keep[2 * 25];
+  int n = ksched_proc_stacks(q->proc, keep, 25);
   if (mx__vm_core_split(q->space, q->core_fast, q->core_end - q->core_fast,
-                        q->core_phys + (q->core_fast - LOW), keep, n + 1) < 0)
+                        q->core_phys + (q->core_fast - LOW), keep, n) < 0)
     return;
   q->split = 1;
   if (q->beside)
@@ -643,23 +673,15 @@ int exec_park(int beside) {
   /* one without VM waits above another only beside: it crashed at once
      (its stack in the next one's core) and takes the restart's way; one
      with VM waits above a service as alone (its core pinned frames) */
+  /* the VM at the boot: its state is no program's (end_state_save) */
   if (npark == MAX_PARK || (npark && !beside && !core_vm) || !core_moved || !on_libmxk ||
-      !end_tables_known())
+      !end_tables_known() || !vm_boot)
     return -1;
-  /* its record: in its own heap (the kernel's data has no room for it),
-     before its state is saved, so that the state put back knows the block */
-  u32 n_slot = (sizeof(struct park_slot) + 63) & ~63u, n_end = end_rec_size();
-  u32 n_side = kproc_rec_size(), n_state = end_state_size();
-  u8 *blk = mx__phys_alloc(n_slot + n_end + n_side + n_state, 64);
-  if (!blk)
+  struct park_slot *q = rec_new();
+  if (!q)
     return -1;
-  u8 *win = (u8 *)(uintptr_t)(MX_PHYS_WIN + mx_paddr_of(blk).v);
-  struct park_slot *q = (struct park_slot *)win;
-  memset(q, 0, sizeof *q);
-  q->blk = blk;
-  q->state = blk + n_slot + n_end + n_side; /* as before: its core address */
-  if (end_park(mx_bios_get_thread_id(), beside, win + n_slot) < 0) {
-    mx__phys_free(blk);
+  if (end_park(mx_bios_get_thread_id(), beside, q->end_rec) < 0) {
+    rec_free(q->blk);
     return -1;
   }
   parks[npark] = q;
@@ -676,7 +698,7 @@ int exec_park(int beside) {
   ptab_state(q->proc, beside ? MX_PROC_BESIDE : MX_PROC_WAITING);
   q->asid = mx__asid, q->core_off = mx__core_off, q->core_end = core_end;
   q->core_phys = core_phys, q->frames_hi = frames_hi, q->core_slots = core_slots;
-  q->core_fast = core_fast, q->split = 0, q->split_due = 0, q->hdr = n_slot + n_end + n_side;
+  q->core_fast = core_fast, q->split = 0, q->split_due = 0;
   q->largs = largs;
   end_state_save(q->state);
   park_done = 0, q->waiter = 0, q->child = 0, q->service = 0;
@@ -750,9 +772,7 @@ void exec_unpark(int status) {
   ptab_state(park.proc, MX_PROC_FRONT);
   void *blk = park.blk;
   npark--; /* park is another slot from here (a service's, below it) */
-  /* its record back to its heap (its kernel state, the heap's included, is
-     the live one again) */
-  mx__phys_free(blk);
+  rec_free(blk);
   park_status = status;
   park_done = 1;
   last_child = child, last_child_status = status;
@@ -795,7 +815,7 @@ int exec_side_ended(int proc) {
   for (int k = j; k + 1 < npark; k++)
     parks[k] = parks[k + 1];
   npark--;
-  /* q is in its memory: not read from here */
+  rec_free(q->blk);
   if (space) {
     mx__vm_space_free(space);
     vm_kept--;
@@ -816,21 +836,14 @@ int exec_front_switch(int proc, char *path) {
   for (int i = 0; i < npark; i++)
     if (parks[i]->proc == proc && !parks[i]->service)
       j = i;
-  if (j < 0 || !user_tid || !core_moved || !on_libmxk || !end_tables_known())
+  if (j < 0 || !user_tid || !core_moved || !on_libmxk || !end_tables_known() || !vm_boot)
     return -1;
   /* the one in front waits */
-  u32 n_slot = (sizeof(struct park_slot) + 63) & ~63u, n_end = end_rec_size();
-  u32 n_side = kproc_rec_size(), n_state = end_state_size();
-  u8 *blk = mx__phys_alloc(n_slot + n_end + n_side + n_state, 64);
-  if (!blk)
+  struct park_slot *q = rec_new();
+  if (!q)
     return -1;
-  u8 *win = (u8 *)(uintptr_t)(MX_PHYS_WIN + mx_paddr_of(blk).v);
-  struct park_slot *q = (struct park_slot *)win;
-  memset(q, 0, sizeof *q);
-  q->blk = blk;
-  q->state = blk + n_slot + n_end + n_side;
-  if (end_park(mx_bios_get_thread_id(), 0, win + n_slot) < 0) {
-    mx__phys_free(blk);
+  if (end_park(mx_bios_get_thread_id(), 0, q->end_rec) < 0) {
+    rec_free(q->blk);
     return -1;
   }
   struct park_slot *t = parks[j];
@@ -846,10 +859,9 @@ int exec_front_switch(int proc, char *path) {
   ptab_state(q->proc, MX_PROC_WAITING);
   q->asid = mx__asid, q->core_off = mx__core_off, q->core_end = core_end;
   q->core_phys = core_phys, q->frames_hi = frames_hi, q->core_slots = core_slots;
-  q->core_fast = core_fast, q->split = 0, q->hdr = n_slot + n_end + n_side;
+  q->core_fast = core_fast, q->split = 0;
   q->largs = largs;
   end_state_save(q->state);
-  q->side_rec = win + n_slot + n_end;
   kproc_vu_save(q->side_rec);
   q->vu_kept = 1;
   memcpy(q->path, path, sizeof q->path);
@@ -892,13 +904,13 @@ int exec_front_switch(int proc, char *path) {
   end_unpark_proc(proc, t->beside);
   ptab_state(proc, MX_PROC_FRONT);
   memcpy(path, t->path, sizeof t->path);
-  mx__phys_free(t->blk); /* its heap is the live one again */
+  rec_free(t->blk);
   core_split(q); /* the paused one's entries and space are another's now: its fast part pages */
   return 0;
 }
 
-/* a program ended: nothing of it is kept here (each park's record is in
-   the parked program's heap, freed when it is in front again) */
+/* a program ended: nothing of it is kept here (each park's record is
+   freed when it is in front again or ends) */
 void exec_park_forget(void) {}
 
 /* the other takes all memory: the waiting one ends with it. Only one that
@@ -912,6 +924,7 @@ int exec_park_drop(void) {
   ptab_end(park.proc, -1); /* it ends with the other */
   park.on = 0;
   park.state = 0;
+  rec_free(park.blk);
   npark = 0;
   return 0;
 }
