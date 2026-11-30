@@ -118,8 +118,8 @@ int end_possible(void);
 int end_tables_known(void);
 int end_park(int self, int beside, void *rec);
 u32 end_rec_size(void);
-void end_unpark(void);
-void end_drop(void);
+void end_unpark(const void *rec);
+void end_drop(const void *rec);
 /* a process's copy of the kernel's state (packed, end.c): at most this
    (resident.ld checks it) */
 #define KSTATE_MAX 4608
@@ -127,10 +127,12 @@ u32 end_state_size(void);
 void end_state_save(void *to);
 void end_state_load(const void *from);
 void end_state_swap(void *buf);
-void end_unpark_beside(void);
+void end_unpark_beside(const void *rec);
 /* kproc.c: a process beside the one in front (step 2e-2) */
 struct vm_space;
-void kproc_side_begin(int proc, void *state, u32 core_slots, u32 core_end, struct vm_space *space);
+void kproc_side_begin(void *rec, int proc, void *state, u32 core_end, struct vm_space *space);
+/* exec.c's list of records: the kproc.c part of the i-th (0: none) */
+void *exec_rec_side(int i);
 u32 kproc_rec_size(void);
 /* vm.c's address spaces (mx OS plan, phase 3a) */
 struct vm_space *mx__vm_space_new(u32 size);
@@ -232,11 +234,11 @@ int knet_status(struct mx_net_status *s);
 int knet_addr(u32 *ip, u32 *mask, u32 *gw, int *dhcp);
 void screen_net(void);
 struct vm_space *exec_front_space(void);
-void kproc_side_end(void);
+void kproc_side_end(void *rec);
 int kproc_side(void);
 u32 kproc_switches(void);
 u32 kproc_side_runs(int proc);
-void kproc_side_split(int proc, u32 va);
+void kproc_side_split(void *rec, u32 va);
 int ksched_proc_stacks(int proc, u32 *r, int max);
 void end_cleanup(void);
 u32 end_vu_busy(void); /* VPU_STAT when a VU stayed busy at the end (0: none), once */
@@ -403,15 +405,14 @@ int ptab_memory(struct mx_proc_mem *m, int max);
 /* step 4c: a process beside ends alone */
 int exec_side_ended(int proc);
 void end_side_off(int proc);
-void kproc_side_remove(int proc);
+void kproc_side_remove(void *rec);
 int kproc_is_side(int proc);
 int side_end_pending(void);
 void side_end_now(void);
 /* step 4d: another process in front */
 int exec_front_switch(int proc, char *path);
 char *exec_park_path(void);
-void end_unpark_proc(int proc, int beside);
-void kproc_side_front(int proc);
+void kproc_side_front(void *rec);
 void kproc_vu_save(void *rec);
 void kproc_vu_load(void *rec);
 int kproc_front(int id);
@@ -445,7 +446,6 @@ struct mx_msg;
 int end_proc_front(void);
 int end_proc_dropped(void);
 u32 end_gfx_gen(void);
-int end_proc_parked(void);
 int kproc_list(struct mx_proc_info *p, int max);
 int kproc_self(void);
 int kproc_spawn(int argc, const char *args, u32 args_len, const char *swap);

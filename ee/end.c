@@ -65,8 +65,9 @@ static int sema_mine(int id) {
   return !(semas_before[id / 32] >> (id % 32) & 1) && sema_there(id);
 }
 
-/* step 2c: what a program that waits for another (exec_park) had here; a
-   stack, as exec.c's (a service and one above it) */
+/* step 2c: what a program that waits for another (exec_park) had here: in
+   its record (exec.c's, in the kernel's memory: mx OS plan step 9, part 1),
+   which the calls below are given */
 struct parked {
   u32 threads_before[NIDS / 32], semas_before[NIDS / 32];
   struct mxk_irq_tables tables;
@@ -75,16 +76,10 @@ struct parked {
   u32 nthreads;
   int proc, dropped;        /* proc_now and proc_dropped */
 };
-/* each in the waiting program's record (exec_park's, in the kernel's
-   memory: mx OS plan step 9, part 1) */
-static struct parked *parked_at[6];
-static struct parked parked_none; /* `parked` with none: never used for more than a read */
-static int nparked;
 u32 end_rec_size(void) { return (sizeof(struct parked) + 63) & ~63u; }
 /* given up (end_drop): the next snapshot is its, so its end takes it too */
 static struct parked dropped_one;
 static int drop;
-#define parked (*(nparked ? parked_at[nparked - 1] : &parked_none))
 
 /* the process of the program in front, and of the last one that waits (0:
    none) */
@@ -96,7 +91,6 @@ int end_proc_dropped(void) { return proc_dropped; }
    its last frame takes its graphics up again (maxsdk's mx__frame_lost). */
 static u32 gfx_gen;
 u32 end_gfx_gen(void) { return gfx_gen; }
-int end_proc_parked(void) { return nparked ? parked.proc : 0; }
 
 void end_snapshot(int proc) {
   tables_known = 0;
@@ -343,12 +337,12 @@ static void slot_set(const void *base, u32 i, int id) {
 /* its handlers out, remembered in the record (end_unpark adds them again).
    Beside, its slots are cleared too: it goes on, and an id of a handler
    gone may be another's later */
-static void handlers_out(int clear) {
+static void handlers_out(struct parked *p, int clear) {
   for (u32 i = 0; i < tables.nintc; i++) {
     int id = slot_id(tables.intc, i);
     if (id > 0) {
       mx_bios_remove_intc_handler((int)i, id);
-      parked.intc_mask |= 1u << i;
+      p->intc_mask |= 1u << i;
       if (clear)
         slot_set(tables.intc, i, 0);
     }
@@ -357,7 +351,7 @@ static void handlers_out(int clear) {
     int id = slot_id(tables.dmac, i);
     if (id > 0) {
       mx_bios_remove_dmac_handler((int)i, id);
-      parked.dmac_mask |= 1u << i;
+      p->dmac_mask |= 1u << i;
       if (clear)
         slot_set(tables.dmac, i, 0);
     }
@@ -374,25 +368,21 @@ static void handlers_out(int clear) {
    them its core's TLB entries were needed at interrupt level). */
 int end_park(int self, int beside, void *rec) {
   if (!tables_known || !tables.intc_entry || !tables.dmac_entry ||
-      !program_range(tables.intc_entry, 4) || !program_range(tables.dmac_entry, 4) ||
-      nparked == 6)
+      !program_range(tables.intc_entry, 4) || !program_range(tables.dmac_entry, 4))
     return -1;
-  memset(rec, 0, sizeof *parked_at[0]);
-  parked_at[nparked] = rec;
-  nparked++;
+  struct parked *p = rec;
+  memset(p, 0, sizeof *p);
   for (int i = 0; i < NIDS / 32; i++)
-    parked.threads_before[i] = threads_before[i], parked.semas_before[i] = semas_before[i];
-  parked.tables = tables;
-  parked.proc = proc_now, parked.dropped = proc_dropped;
-  parked.intc_mask = parked.dmac_mask = 0;
-  parked.nthreads = 0;
-  handlers_out(beside);
+    p->threads_before[i] = threads_before[i], p->semas_before[i] = semas_before[i];
+  p->tables = tables;
+  p->proc = proc_now, p->dropped = proc_dropped;
+  handlers_out(p, beside);
   if (beside)
     return 0;
-  for (int id = 1; id < NIDS && parked.nthreads < sizeof parked.threads; id++)
+  for (int id = 1; id < NIDS && p->nthreads < sizeof p->threads; id++)
     if (id != self && thread_mine(id)) {
       mx_bios_suspend_thread(id);
-      parked.threads[parked.nthreads++] = (u8)id;
+      p->threads[p->nthreads++] = (u8)id;
     }
   return 0;
 }
@@ -402,43 +392,42 @@ int end_park(int self, int beside, void *rec) {
    channels on, its threads resumed. */
 /* beside (end_park): what the kernel knows of it back, its handlers too,
    its threads as they are */
-static void unpark_state(void) {
+static void unpark_state(const struct parked *p) {
   for (int i = 0; i < NIDS / 32; i++)
-    threads_before[i] = parked.threads_before[i], semas_before[i] = parked.semas_before[i];
-  tables = parked.tables;
+    threads_before[i] = p->threads_before[i], semas_before[i] = p->semas_before[i];
+  tables = p->tables;
   tables_known = 1;
   gfx_gen++;
-  proc_now = parked.proc, proc_dropped = parked.dropped;
+  proc_now = p->proc, proc_dropped = p->dropped;
 }
-static void handlers_in(void) {
+static void handlers_in(const struct parked *p) {
   for (u32 i = 0; i < tables.nintc; i++)
-    if (parked.intc_mask >> i & 1) {
+    if (p->intc_mask >> i & 1) {
       slot_set(tables.intc, i, mx_bios_add_intc_handler((int)i, (int (*)(int, void *, void *))(uintptr_t)tables.intc_entry, 0, 0));
       mx_bios_enable_intc((int)i);
     }
   for (u32 i = 0; i < tables.ndmac; i++)
-    if (parked.dmac_mask >> i & 1) {
+    if (p->dmac_mask >> i & 1) {
       slot_set(tables.dmac, i, mx_bios_add_dmac_handler((int)i, (int (*)(int, void *, void *))(uintptr_t)tables.dmac_entry, 0, 0));
       mx_bios_enable_dmac((int)i);
     }
 }
-void end_unpark_beside(void) {
-  unpark_state();
-  handlers_in();
-  nparked--;
+void end_unpark_beside(const void *rec) {
+  unpark_state(rec);
+  handlers_in(rec);
 }
-void end_unpark(void) {
-  unpark_state();
-  handlers_in();
-  for (u32 i = 0; i < parked.nthreads; i++)
-    mx_bios_resume_thread(parked.threads[i]);
-  nparked--;
+void end_unpark(const void *rec) {
+  const struct parked *p = rec;
+  unpark_state(p);
+  handlers_in(p);
+  for (u32 i = 0; i < p->nthreads; i++)
+    mx_bios_resume_thread(p->threads[i]);
 }
 
 /* A process beside that ended alone (step 4c), in the command thread: what
    it made, by its tag (its threads, semaphores, handlers, ports, timers; the
-   file server's lock if one of its threads held it), and its entry here
-   out. Its files, sockets and IOP memory are not tagged yet. */
+   file server's lock if one of its threads held it). Its files, sockets and
+   IOP memory are not tagged yet. */
 void end_side_off(int proc) {
   int h = mx__fio_owner();
   if (h > 0 && ksched_thread_proc(h) == proc) {
@@ -459,41 +448,13 @@ void end_side_off(int proc) {
       mx_bios_delete_sema(id);
   end_kernel_clients();
   mx__timer_reap(proc);
-  for (int k = 0; k < nparked; k++)
-    if (parked_at[k]->proc == proc) {
-      for (; k + 1 < nparked; k++)
-        parked_at[k] = parked_at[k + 1];
-      nparked--;
-      break;
-    }
-}
-
-/* step 4d: process proc's entry (anywhere in the list) taken as end_unpark
-   or end_unpark_beside take the last one: moved to the end first */
-void end_unpark_proc(int proc, int beside) {
-  int k = 0;
-  while (k < nparked && parked_at[k]->proc != proc)
-    k++;
-  if (k == nparked)
-    return;
-  __typeof__(parked_at[0]) p = parked_at[k];
-  for (; k + 1 < nparked; k++)
-    parked_at[k] = parked_at[k + 1];
-  parked_at[nparked - 1] = p;
-  if (beside)
-    end_unpark_beside();
-  else
-    end_unpark();
 }
 
 /* Given up (the other could not have a run of its own and takes all
    memory): its threads and semaphores go with the other's end. */
-void end_drop(void) {
-  if (!nparked)
-    return;
-  dropped_one = parked;
+void end_drop(const void *rec) {
+  dropped_one = *(const struct parked *)rec;
   drop = 1;
-  nparked--;
 }
 
 /* The kernel's state of a program (resident.ld), kept while it is not in

@@ -12,13 +12,14 @@
    Its frames stay where they are. Nothing of a side runs at interrupt level
    (its handlers are out, end.c, and its timers wait: kproc_handler_enter),
    and what a switch reads and writes of it is in the kernel's memory (its
-   record here, side_mem, since 2026-11-28), none in its own. A switch from
+   part of its record, exec.c's, since 2026-11-30; here, since 2026-11-28),
+   none in its own. A switch from
    one to another is (through the front's):
    - the ASID (EntryHi) and mx__core_off;
    - the part of the kernel's state of a program that each has of its own
      (resident.ld's __proc_*: heaps, memory, exceptions, threads, the pad),
-     exchanged with the side's record (end_state_swap; into its whole copy,
-     in its core, when it leaves the list); the rest (the VM, the image, the
+     exchanged with the first part of its copy of the state, in its record
+     (end_state_swap); the rest (the VM, the image, the
      home menu) is the one in front's;
    - VU0's registers (kvu0.S), at a switch between threads only.
    The scheduler switches when the next thread is the other's (ksched_pick):
@@ -50,35 +51,54 @@ u32 mx__core_pa(u32 va);
 void kvu0_save(struct kvu0 *to);
 void kvu0_load(const struct kvu0 *from);
 
-/* those beside, a stack as exec.c's parks (a service, one above it) */
-#define MAX_SIDES 4
+/* A process beside: its part of its record (exec.c's, in the kernel's
+   memory: mx OS plan step 9, part 1), with the others in exec.c's list; the
+   ones beside are those whose part is on, in that list's order (a service,
+   one above it). A switch, at interrupt level, reads and writes nothing of
+   a side's own memory, which may be paged out. A paused program's VU0
+   registers are kept here too (step 4d). */
 struct side {
+  struct kvu0 vu;
+  int on; /* beside now */
   int proc;
   u32 asid, core_off;
-  /* its copy of the kernel's state, in its record in the kernel's memory
-     (exec_park's), whose first part (__proc_*, end_state_swap) is the
-     other's while its own is live, and its own while the other's is: read
-     whole again when it is in front */
+  /* its copy of the kernel's state, in its record, whose first part
+     (__proc_*, end_state_swap) is the other's while its own is live, and
+     its own while the other's is: read whole again when it is in front */
   u8 *ps;
   u32 keep_end;  /* tlb_core_side with it (the end of its core and of those below) */
   u32 own_end;   /* the end of its own core */
-  struct kvu0 vu;
   struct vm_space *space; /* its VM's address space (phase 3a), 0: none */
   u32 runs;               /* how often its space was made live (mx OS plan step 6: what wakes it) */
   u32 split_va;           /* its core's fast part is pages from here (vm.c's own refills), 0: not */
 };
-/* in the kernel's memory (mx OS plan step 6): a switch, at interrupt level,
-   reads and writes nothing of a side's own memory, which may be paged out */
-static struct side side_mem[MAX_SIDES];
-static struct side *sides[MAX_SIDES];
-static int nsides;
-/* a paused program's VU0 registers, in exec.c's record (step 4d) */
-u32 kproc_rec_size(void) { return (sizeof(struct kvu0) + 63) & ~63u; }
-static int loaded = -1; /* the side whose space, state and VU0 are live; -1 the front's */
+u32 kproc_rec_size(void) { return (sizeof(struct side) + 63) & ~63u; }
+static int nsides; /* how many are on */
+static struct side *loaded; /* the side whose space, state and VU0 are live; 0 the front's */
+/* the one beside of proc, 0 if none */
+static struct side *side_of(int proc) {
+  struct side *d;
+  for (int i = 0; proc > 0 && nsides && (d = exec_rec_side(i)); i++)
+    if (d->on && d->proc == proc)
+      return d;
+  return 0;
+}
+/* the last one beside (the top of exec.c's list), 0 if none */
+static struct side *side_top(void) {
+  struct side *d, *top = 0;
+  for (int i = 0; nsides && (d = exec_rec_side(i)); i++)
+    if (d->on)
+      top = d;
+  return top;
+}
+static void keep_top(void) {
+  struct side *t = side_top();
+  tlb_core_side(t ? t->keep_end : 0);
+}
 /* the spaces handlers left, the last one's on top: a handler entered inside
    another (the kernel's timer handler runs in the front's, and a process's
    timer callback, called by it, in that process's) */
-static int handler_prev[4];
+static struct side *handler_prev[4];
 static int handler_depth;
 static u32 front_asid, front_core_off;
 static struct kvu0 vu_front;
@@ -94,19 +114,19 @@ void tlb_emu_unhide(void);
       tlb_emu_asid(a);                                                                     \
   } while (0)
 
-/* to the space of side to (-1: the front's), through the front's: each
+/* to the space of side to (0: the front's), through the front's: each
    side's copy of the state is exchanged with the front's */
-static void switch_to(int to, int vu) {
+static void switch_to(struct side *to, int vu) {
   if (to == loaded)
     return;
   if (vu) {
-    kvu0_save(loaded >= 0 ? &sides[loaded]->vu : &vu_front);
-    kvu0_load(to >= 0 ? &sides[to]->vu : &vu_front);
+    kvu0_save(loaded ? &loaded->vu : &vu_front);
+    kvu0_load(to ? &to->vu : &vu_front);
   }
-  if (loaded >= 0) {
+  if (loaded) {
     /* back to the front's: the side's core's entries out first (on PCSX2
        too before the front's are written again) */
-    struct side *d = sides[loaded];
+    struct side *d = loaded;
     mx__vm_core_out();
     end_state_swap(d->ps);
     mx__asid_set(front_asid);
@@ -115,8 +135,8 @@ static void switch_to(int to, int vu) {
       tlb_emu_unhide();
     EMU_ASID(front_asid);
   }
-  if (to >= 0) {
-    struct side *d = sides[to];
+  if (to) {
+    struct side *d = to;
     front_asid = mx__asid, front_core_off = mx__core_off;
     if (tlb_emu)
       tlb_emu_hide();
@@ -129,45 +149,36 @@ static void switch_to(int to, int vu) {
   loaded = to;
   /* the VM's address space with it (vm.c: its TLB entries out, its fast
      refill on the new one); a process without VM leaves the VM as it is */
-  struct vm_space *vsp = to >= 0 ? sides[to]->space : exec_front_space();
+  struct vm_space *vsp = to ? to->space : exec_front_space();
   if (vsp)
     mx__vm_space_switch(vsp);
   switches++;
 }
 
-static int side_of(int proc) {
-  for (int i = 0; proc > 0 && i < nsides; i++)
-    if (sides[i]->proc == proc)
-      return i;
-  return -1;
-}
-
 /* maxsdk's vm.c, at a TLB refill (interrupts off): va's physical address
    in the core of the side whose space is live, 0 if it is not in one */
 u32 mx__core_pa(u32 va) {
-  if (loaded < 0)
-    return 0;
-  struct side *d = sides[loaded];
-  if (mx__asid != d->asid || va < 0x00100000u || va >= d->own_end || (d->split_va && va >= d->split_va))
+  struct side *d = loaded;
+  if (!d || mx__asid != d->asid || va < 0x00100000u || va >= d->own_end || (d->split_va && va >= d->split_va))
     return 0;
   return va + d->core_off;
 }
 
-/* exec.c: process proc's core is pages from va on (0: whole again) */
-void kproc_side_split(int proc, u32 va) {
-  int i = side_of(proc);
-  if (i >= 0)
-    sides[i]->split_va = va;
-}
+/* exec.c: the process of side record rec has its core as pages from va on
+   (0: whole again) */
+void kproc_side_split(void *rec, u32 va) { ((struct side *)rec)->split_va = va; }
 
 /* the last one beside (0: none) */
-int kproc_side(void) { return nsides ? sides[nsides - 1]->proc : 0; }
-int kproc_is_side(int proc) { return side_of(proc) >= 0; }
+int kproc_side(void) {
+  struct side *t = side_top();
+  return t ? t->proc : 0;
+}
+int kproc_is_side(int proc) { return side_of(proc) != 0; }
 u32 kproc_switches(void) { return switches; }
 /* how often process proc ran beside since it went there; ~0u: not beside */
 u32 kproc_side_runs(int proc) {
-  int i = side_of(proc);
-  return i < 0 ? ~0u : sides[i]->runs;
+  struct side *d = side_of(proc);
+  return d ? d->runs : ~0u;
 }
 
 /* ksched_pick, interrupts off: the next thread is of proc */
@@ -191,10 +202,10 @@ int kproc_handler_enter(int proc) {
     return -1;
   if (!nsides)
     return 0;
-  int want = side_of(proc);
+  struct side *want = side_of(proc);
   /* a side's core has no entries of its own: nothing of it at interrupt
      level (a timer of it waits until it is in front again) */
-  if (want >= 0)
+  if (want)
     return -1;
   if (want == loaded || handler_depth == (int)(sizeof handler_prev / sizeof handler_prev[0]))
     return 0;
@@ -208,28 +219,20 @@ void kproc_handler_leave(void) {
 }
 
 /* exec_park, in the side's thread under its ASID (the front's space live),
-   its kernel state saved in state (its record, the kernel's memory): the live state becomes the
-   front's new one, as linked, and the side's part of it its own again at
-   once, the thread going on. Its core's TLB entries (core_slots, after
-   those of the sides below it) kept. */
-void kproc_side_begin(int proc, void *state, u32 core_slots, u32 core_end, struct vm_space *space) {
+   its record (rec, the kernel's memory, on top of exec.c's list) and its
+   kernel state saved in state: the live state becomes the front's new one,
+   as linked, and the side's part of it its own again at once, the thread
+   going on. */
+void kproc_side_begin(void *rec, int proc, void *state, u32 core_end, struct vm_space *space) {
   int was = mx_di();
-  switch_to(-1, 1); /* its thread is the front's: so it is already */
-  struct side *d = 0;
-  for (int i = 0; i < MAX_SIDES && !d; i++) {
-    d = &side_mem[i];
-    for (int k = 0; k < nsides; k++)
-      if (sides[k] == d)
-        d = 0;
-  }
+  switch_to(0, 1); /* its thread is the front's: so it is already */
+  struct side *d = rec, *below = side_top();
   memset(d, 0, sizeof *d);
-  sides[nsides] = d;
-  u32 below_end = nsides ? sides[nsides - 1]->keep_end : 0;
+  u32 below_end = below ? below->keep_end : 0;
   d->proc = proc;
   d->space = space;
   d->asid = mx__asid, d->core_off = mx__core_off;
   d->ps = state; /* its own part there: exchanged with the reset one below */
-  (void)core_slots; /* its entries are not kept: the next core's take them */
   d->own_end = core_end;
   d->keep_end = core_end > below_end ? core_end : below_end;
   tlb_core_side(d->keep_end);
@@ -238,76 +241,62 @@ void kproc_side_begin(int proc, void *state, u32 core_slots, u32 core_end, struc
   /* the front's space is its, from here: the next program's */
   front_asid = 0, front_core_off = 0;
   memset(&vu_front, 0, sizeof vu_front);
-  loaded = nsides;
+  d->on = 1;
   nsides++;
+  loaded = d;
   mx_irq_restore(was);
 }
 
-/* exec_unpark and exec_park_drop, in the command thread (the front's space):
-   the last side's threads held (ksched_proc_hold) until it is the one in
-   front again, its VU0 registers live; its TLB entries no longer kept. */
-void kproc_side_end(void) {
-  if (!nsides)
-    return;
+/* rec no longer beside (in the command thread, the front's space live):
+   its threads held (ksched_proc_hold) until it is in front again or ends,
+   its own part of the state in its copy again (switch_to), its TLB entries
+   no longer kept */
+static void side_off(struct side *d, int vu_live) {
   int was = mx_di();
-  struct side *d = sides[nsides - 1];
   ksched_proc_hold(d->proc, 1);
-  switch_to(-1, 1);
-  /* its own part is in its copy again (switch_to): exec.c loads that */
-  kvu0_load(&d->vu);
+  switch_to(0, 1);
+  if (vu_live)
+    kvu0_load(&d->vu);
+  d->on = 0;
   nsides--;
-  if (nsides)
-    tlb_core_side(sides[nsides - 1]->keep_end);
-  else
-    tlb_core_side(0);
+  keep_top();
   mx_irq_restore(was);
 }
-
-/* A process beside that ended alone (step 4c), in the command thread: its
-   threads held, the front's space and state live, and it out of the list;
-   the TLB entries kept are the top one's (those of one in the middle stay
-   kept until the ones above it end). */
-void kproc_side_remove(int proc) {
-  int i = side_of(proc);
-  if (i < 0)
-    return;
-  int was = mx_di();
-  ksched_proc_hold(proc, 1);
-  switch_to(-1, 1);
-  for (int k = i; k + 1 < nsides; k++)
-    sides[k] = sides[k + 1];
-  nsides--;
-  if (nsides)
-    tlb_core_side(sides[nsides - 1]->keep_end);
-  else
-    tlb_core_side(0);
-  mx_irq_restore(was);
+/* exec_unpark and exec_park_drop: the last one beside (rec, the top of the
+   list), its VU0 registers live */
+void kproc_side_end(void *rec) {
+  struct side *d = rec;
+  if (d->on)
+    side_off(d, 1);
+}
+/* A process beside that ended alone (step 4c): its record out of the
+   ones beside; the TLB entries kept are the top one's (those of one in the
+   middle stay kept until the ones above it end). */
+void kproc_side_remove(void *rec) {
+  struct side *d = rec;
+  if (d->on)
+    side_off(d, 0);
 }
 
 /* step 4d: VU0's registers of a program paused in front into its record's
    kproc.c part, and back */
-void kproc_vu_save(void *rec) { kvu0_save((struct kvu0 *)rec); }
-void kproc_vu_load(void *rec) { kvu0_load((const struct kvu0 *)rec); }
+void kproc_vu_save(void *rec) { kvu0_save(&((struct side *)rec)->vu); }
+void kproc_vu_load(void *rec) { kvu0_load(&((struct side *)rec)->vu); }
 
 /* step 4d: a process beside comes in front (exec_front_switch, the command
-   thread): out of the list, its threads running in the front's space from
-   now; the front's state live (its own part is in its copy, put back by
-   exec.c with end_state_load). */
-void kproc_side_front(int proc) {
-  int i = side_of(proc);
-  if (i < 0)
+   thread): out of the ones beside, its threads running in the front's space
+   from now (not held), its VU0 registers live; the front's state live (its
+   own part is in its copy, put back by exec.c with end_state_load). */
+void kproc_side_front(void *rec) {
+  struct side *d = rec;
+  if (!d->on)
     return;
   int was = mx_di();
-  switch_to(-1, 1);
-  /* its own part is in its copy again (switch_to): exec.c loads that */
-  kvu0_load(&sides[i]->vu); /* its VU0 registers live: it is the front's now */
-  for (int k = i; k + 1 < nsides; k++)
-    sides[k] = sides[k + 1];
+  switch_to(0, 1);
+  kvu0_load(&d->vu);
+  d->on = 0;
   nsides--;
-  if (nsides)
-    tlb_core_side(sides[nsides - 1]->keep_end);
-  else
-    tlb_core_side(0);
+  keep_top();
   mx_irq_restore(was);
 }
 

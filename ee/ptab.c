@@ -2,9 +2,9 @@
    program the kernel started, with its state (in front, waiting for the one
    it started, beside it), whether it is the service, the process that
    started it, and once it ended its exit status. Kept over the kernel's own
-   restart. The places where a waiting or beside program's memory and kernel
-   state are kept (exec.c's park slots, kproc.c's sides) are not here yet:
-   later parts of step 4 move them into the entries. */
+   restart. What the kernel keeps of a process that is not in front is one
+   record in its memory (exec.c's list: its park slot, end.c's and kproc.c's
+   parts, its copy of the kernel's state; mx OS plan step 9, part 1). */
 
 #include <mx/bios.h>
 #include <mx/cpu.h>

@@ -312,6 +312,7 @@ static struct park_slot *rec_new(void) {
       q->blk = b;
       q->end_rec = b + n_slot;
       q->side_rec = b + n_slot + n_end;
+      memset(q->side_rec, 0, n_side); /* not beside (kproc.c) */
       q->state = b + n_slot + n_end + n_side;
       return q;
     }
@@ -325,6 +326,9 @@ static void rec_free(void *blk) {
 static struct park_slot park_none; /* `park` with none waiting */
 static int npark;
 
+/* kproc.c, interrupts off too (the scheduler): the list as it is; changed
+   with interrupts off */
+void *exec_rec_side(int i) { return i < npark ? parks[i]->side_rec : 0; }
 /* the next ASID, in turn, none that a parked program (waiting, beside, a
    service) or the one in front still has: after 255 starts the turn came
    round to a waiting one's, the new program's TLB entries were its, and
@@ -572,13 +576,27 @@ static void core_split(struct park_slot *q) {
     return;
   q->split = 1;
   if (q->beside)
-    kproc_side_split(q->proc, q->core_fast);
+    kproc_side_split(q->side_rec, q->core_fast);
   ptab_split(q->proc, 1);
   con_log(CON_GREY, "  process %d: its core's fast part (%u KiB) as pages, %d stacks kept", q->proc,
           (q->core_end - q->core_fast) >> 10, n);
 }
 /* back in front: its fast part whole again where it was, before its core
    is mapped and its state read */
+/* a process's threads held (ksched_proc_hold), but never while one of them
+   has the VM's lock: core_join takes it, and would wait for ever (that
+   thread, in a fault of its own, runs on once it is let go) */
+int mx__vm_lock_holder(void);
+static void proc_hold(int proc) {
+  for (;;) {
+    ksched_proc_hold(proc, 1);
+    int o = mx__vm_lock_holder();
+    if (!o || ksched_thread_proc(o) != proc)
+      return;
+    ksched_proc_hold(proc, 0);
+    mx_sleep_us(1000);
+  }
+}
 static void core_join(struct park_slot *q) {
   if (!q->split)
     return;
@@ -586,7 +604,7 @@ static void core_join(struct park_slot *q) {
   mx__vm_core_join(q->space);
   q->split = 0;
   con_log(CON_GREY, "  process %d: its core whole again (%u us)", q->proc, (mx_count() - t0) / (MX_EE_HZ / 1000000));
-  kproc_side_split(q->proc, 0);
+  kproc_side_split(q->side_rec, 0);
   ptab_split(q->proc, 0);
 }
 
@@ -684,7 +702,6 @@ int exec_park(int beside) {
     rec_free(q->blk);
     return -1;
   }
-  parks[npark] = q;
   q->tid = user_tid, q->shell = shell, q->beside = beside;
   pad_watch_quiet();
   q->pad_closes = pads_closed();
@@ -703,11 +720,14 @@ int exec_park(int beside) {
   end_state_save(q->state);
   park_done = 0, q->waiter = 0, q->child = 0, q->service = 0;
   q->on = 1;
+  int was = mx_di();
+  parks[npark] = q;
   npark++;
+  mx_irq_restore(was);
   /* the next program starts with the kernel's state as linked; beside, it
      goes on with its own part of it (kproc_side_begin) */
   if (beside) {
-    kproc_side_begin(ksched_thread_proc(mx_bios_get_thread_id()), q->state, core_slots, core_end,
+    kproc_side_begin(q->side_rec, ksched_thread_proc(mx_bios_get_thread_id()), q->state, core_end,
                      q->space);
   } else
     end_reset_state();
@@ -721,12 +741,17 @@ void exec_unpark(int status) {
   int ended = end_proc_front(); /* before its state is the other's */
   kperf_end(ended); /* its samples, before its end is told */
   kvm_front_gone();
-  core_join(&park);
+  /* beside: its threads held until it is in front again, before its core
+     is whole again (core_join moves its pages back to their frames: a
+     thread of it that ran meanwhile touched them half moved, and
+     k94_coreout's hung on the PS2 now and then) */
   int side = 0;
   if (park.beside) {
     side = kproc_side();
-    kproc_side_end(); /* its threads held until it is in front again */
+    proc_hold(side);
+    kproc_side_end(park.side_rec);
   }
+  core_join(&park);
   mx__asid_set(park.asid);
   mx__core_off = park.core_off;
   int n = tlb_core_map(park.core_end, park.core_off);
@@ -764,14 +789,16 @@ void exec_unpark(int status) {
      never came (k74_hireslost) */
   home_video_again();
   if (!park.beside)
-    end_unpark();
+    end_unpark(park.end_rec);
   else
-    end_unpark_beside();
+    end_unpark_beside(park.end_rec);
   park.on = 0;
   int child = park.child, waiter = park.waiter, beside = park.beside;
   ptab_state(park.proc, MX_PROC_FRONT);
   void *blk = park.blk;
+  int was = mx_di();
   npark--; /* park is another slot from here (a service's, below it) */
+  mx_irq_restore(was);
   rec_free(blk);
   park_status = status;
   park_done = 1;
@@ -810,11 +837,13 @@ int exec_side_ended(int proc) {
   void *pin = q->core_pin;
   u32 pin_bytes = q->core_pin_bytes;
   int service = q->service;
-  kproc_side_remove(proc);
+  kproc_side_remove(q->side_rec);
   end_side_off(proc);
+  int was = mx_di();
   for (int k = j; k + 1 < npark; k++)
     parks[k] = parks[k + 1];
   npark--;
+  mx_irq_restore(was);
   rec_free(q->blk);
   if (space) {
     mx__vm_space_free(space);
@@ -847,9 +876,11 @@ int exec_front_switch(int proc, char *path) {
     return -1;
   }
   struct park_slot *t = parks[j];
+  int was = mx_di();
   for (int k = j; k + 1 < npark; k++)
     parks[k] = parks[k + 1];
   parks[npark - 1] = q;
+  mx_irq_restore(was);
   q->tid = user_tid, q->shell = shell, q->beside = 0;
   q->pad_closes = pads_closed();
   q->space = core_vm && mx_vm_active() ? mx__vm_space_now() : 0;
@@ -867,9 +898,13 @@ int exec_front_switch(int proc, char *path) {
   memcpy(q->path, path, sizeof q->path);
   q->on = 1;
   /* proc in front: as exec_unpark, without the end of a child */
+  /* beside: its threads held while its core is made whole again (as in
+     exec_unpark) and until it is in front */
+  if (t->beside)
+    proc_hold(proc);
   core_join(t); /* before its record and state are read */
   if (t->beside)
-    kproc_side_front(proc);
+    kproc_side_front(t->side_rec);
   mx__asid_set(t->asid);
   mx__core_off = t->core_off;
   int n = tlb_core_map(t->core_end, t->core_off);
@@ -901,10 +936,16 @@ int exec_front_switch(int proc, char *path) {
     kproc_vu_load(t->side_rec);
   home_video_again(); /* its video mode, which the other may have changed */
   pad_watch_quiet();
-  end_unpark_proc(proc, t->beside);
+  if (t->beside)
+    end_unpark_beside(t->end_rec);
+  else
+    end_unpark(t->end_rec);
   ptab_state(proc, MX_PROC_FRONT);
   memcpy(path, t->path, sizeof t->path);
+  int held = t->beside;
   rec_free(t->blk);
+  if (held)
+    ksched_proc_hold(proc, 0);
   core_split(q); /* the paused one's entries and space are another's now: its fast part pages */
   return 0;
 }
@@ -919,13 +960,16 @@ int exec_park_drop(void) {
   if (npark != 1 || vm_kept)
     return -1;
   if (park.beside)
-    kproc_side_end(); /* held: its threads end with the other's */
-  end_drop();
+    kproc_side_end(park.side_rec); /* held: its threads end with the other's */
+  end_drop(park.end_rec);
   ptab_end(park.proc, -1); /* it ends with the other */
   park.on = 0;
   park.state = 0;
-  rec_free(park.blk);
+  void *blk = park.blk;
+  int was = mx_di();
   npark = 0;
+  mx_irq_restore(was);
+  rec_free(blk);
   return 0;
 }
 
