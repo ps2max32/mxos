@@ -412,6 +412,16 @@ void exec_started(const char *path) {
    crash in one of its threads): the command thread takes it away alone */
 static volatile int side_ending;
 int side_end_pending(void) { return side_ending; }
+/* a process's end to its parent's event port (kernel version 15; since 55,
+   mx OS plan step 9, part 2: by the parent's id, whatever it does now, and
+   for an end beside too; a parent that ended before it gave it to its own) */
+void end_told(int proc, int status) {
+  int par = proc > 0 ? ptab_parent(proc) : 0;
+  if (par > 0 && ptab_alive(par)) {
+    struct mx_event e = {MX_EVENT_END, proc, status, 0};
+    kmsg_post(par, &e, sizeof e);
+  }
+}
 static int sound_stop(u32 proc);
 void side_end_now(void) {
   int proc = side_ending;
@@ -421,6 +431,7 @@ void side_end_now(void) {
   ptab_status(proc, &status);
   con_log(status ? CON_RED : CON_GREY, "process %d beside%s ended, exit status %d; the one in front goes on",
           proc, service > 0 ? " (the service)" : "", status);
+  end_told(proc, status);
   side_ending = 0;
 }
 
@@ -973,6 +984,19 @@ static int shell_stopped;
 static s32 quiet_end KEPT = 0;
 
 int kproc_kill(int id, int status) {
+  /* one beside, the service too (mx OS plan step 9, part 2): it ends alone,
+     as when it ends itself there (mxlink_return) */
+  if (id > 0 && id != end_proc_front() && kproc_is_side(id)) {
+    if (id == ksched_thread_proc(mx_bios_get_thread_id()) ||
+        mx_bios_get_thread_id() == cmd_thread_id() || !ptab_alive(id))
+      return -1;
+    ptab_end(id, status & 0xFF);
+    while (side_ending) /* one at a time */
+      mx_sleep_us(1000);
+    side_ending = id;
+    cmd_wake();
+    return 0;
+  }
   /* one that waits or is paused (step 4d): in front first */
   if (id > 0 && id != end_proc_front() && exec_proc_parked(id) &&
       mx_bios_get_thread_id() != cmd_thread_id())
@@ -2114,6 +2138,7 @@ void end_kernel_clients(void) {
 
 void program_ended(void) {
   ending = 0;
+  int ended = end_proc_front();
   end_cleanup();
   u32 vu = end_vu_busy();
   if (vu)
@@ -2168,21 +2193,25 @@ void program_ended(void) {
   if (threads_left || semas_left || calls_left)
     con_log(CON_RED, "the end left %u threads, %u semaphores, %u IOP calls, %u RPC packets",
             threads_left, semas_left, calls_left & 0xFF, calls_left >> 8);
-  if (exec_park_service()) {
+  /* who comes in front: the front history (mx OS plan step 9, part 2) */
+  int next = exec_park_next(ended);
+  if (!next && exec_park_service()) {
     /* a service beside: it stays, and is told (kernel version 18) */
     kswap_host_end(); /* MXOS's swap file again after a host's run on its own */
     exec_front_ended((int)last_status);
+    end_told(ended, (int)last_status);
     after_program();
     mx_debug_flush();
     mx_debug_sinks(MX_SINK_SIO | MX_SINK_TTY);
     return;
   }
-  if (exec_parked()) {
-    /* the program that started it goes on (step 2c) */
+  if (next) {
+    /* the program that gave it the front goes on (step 2c; step 9, part 2) */
     con_log(last_status ? CON_RED : CON_GREEN, "%s returned, exit status %d: back to %s", last_path,
             (int)last_status, parked_top());
     memcpy(last_path, parked_top(), sizeof last_path);
     exec_unpark((int)last_status);
+    end_told(ended, (int)last_status);
     status_state(exec_in_shell() ? ST_MENU : ST_RUNNING, last_path);
     mx_debug_flush();
     mx_debug_sinks(MX_SINK_SIO | MX_SINK_TTY); /* a libmxk program's */

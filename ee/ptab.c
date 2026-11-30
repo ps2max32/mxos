@@ -23,6 +23,7 @@ struct ptab {
   u8 used, state; /* MX_PROC_*, 0: ended */
   u8 service, shell;
   int proc, parent, status;
+  int giver; /* the process that was in front when this one came there (step 9, part 2) */
   u32 seq; /* the order of starts: the oldest ended entry is used again first */
   u32 core_lo, core_hi;
   u32 fast_lo; /* its core's fast part: fast_lo to core_hi */
@@ -193,10 +194,31 @@ void ptab_shell(int proc) {
   if (e)
     e->shell = 1;
 }
+/* its end: its children's parent is its own from now (mx OS plan step 9,
+   part 2: their end goes there) */
 void ptab_end(int proc, int status) {
   struct ptab *e = find(proc);
-  if (e && e->state)
-    e->state = 0, e->status = status;
+  if (!e || !e->state)
+    return;
+  e->state = 0, e->status = status;
+  for (int i = 0; i < PTAB_N; i++)
+    if (tab[i].used && tab[i].state && tab[i].parent == proc)
+      tab[i].parent = e->parent;
+}
+/* has proc not ended */
+int ptab_alive(int proc) {
+  struct ptab *e = find(proc);
+  return e && e->state;
+}
+/* the front history (step 9, part 2): who was in front when proc came there */
+void ptab_giver(int proc, int giver) {
+  struct ptab *e = find(proc);
+  if (e)
+    e->giver = giver;
+}
+int ptab_giver_of(int proc) {
+  struct ptab *e = find(proc);
+  return e ? e->giver : 0;
 }
 
 /* the host's reset: every process ends (the service and the shell start
@@ -279,7 +301,9 @@ int ptab_list(struct mx_proc_info *p, int max) {
         i->id = (u8)e->proc, i->state = e->state;
         i->flags = (u16)((e->shell ? MX_PROC_SHELL : 0) | (e->service ? MX_PROC_SERVICE : 0));
         i->core_lo = e->core_lo, i->core_hi = e->core_hi;
-        memcpy(i->name, e->name, sizeof i->name);
+        u32 l = (u32)strlen(e->name), room = sizeof i->name - 1;
+        memcpy(i->name, e->name + (l > room ? l - room : 0), l > room ? room : l); /* its end: the name */
+        i->parent = e->parent;
       }
       n++;
     }

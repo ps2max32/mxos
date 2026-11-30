@@ -641,10 +641,7 @@ void exec_park_start_failed(void) {
 void exec_front_ended(int status) {
   kvm_front_gone(); /* also when it did not end by its mx_exit (a kill, a crash) */
   last_child = park.child, last_child_status = status;
-  if (park.child > 0) {
-    struct mx_event e = {MX_EVENT_END, park.child, status, 0};
-    kmsg_post(park.proc, &e, sizeof e);
-  }
+  /* its END: main.c's end_told, to its parent */
   park.child = 0;
   if (park.waiter)
     mx_bios_wakeup_thread(park.waiter);
@@ -803,14 +800,8 @@ void exec_unpark(int status) {
   park_status = status;
   park_done = 1;
   last_child = child, last_child_status = status;
-  /* one that this one started, but that came in front by mx_proc_front
-     (home, or a kill of it while it was paused): its end too */
-  int ev = child ? child : ended > 0 && ptab_parent(ended) == end_proc_front() ? ended : 0;
-  if (ev) {
-    /* its end to this one's event port (kernel version 15) */
-    struct mx_event e = {MX_EVENT_END, ev, status, 0};
-    kmsg_post(end_proc_front(), &e, sizeof e);
-  }
+  /* its END: main.c's end_told, to its parent (step 9, part 2) */
+  (void)ended;
   if (side)
     ksched_proc_hold(side, 0);
   if (waiter) {
@@ -832,6 +823,8 @@ int exec_side_ended(int proc) {
       j = i;
   if (j < 0)
     return -1;
+  /* its threads held, none with the VM's lock (a kill: they ran on) */
+  proc_hold(proc);
   struct park_slot *q = parks[j];
   struct vm_space *space = q->space;
   void *pin = q->core_pin;
@@ -941,6 +934,7 @@ int exec_front_switch(int proc, char *path) {
   else
     end_unpark(t->end_rec);
   ptab_state(proc, MX_PROC_FRONT);
+  ptab_giver(proc, q->proc); /* when it ends, the one paused for it comes back */
   memcpy(path, t->path, sizeof t->path);
   int held = t->beside;
   rec_free(t->blk);
@@ -948,6 +942,32 @@ int exec_front_switch(int proc, char *path) {
     ksched_proc_hold(proc, 0);
   core_split(q); /* the paused one's entries and space are another's now: its fast part pages */
   return 0;
+}
+
+/* The front history (mx OS plan step 9, part 2): the program in front
+   ended; who comes there is the one that gave it the front, if it waits, is
+   paused or runs beside, else the shell if it does, else the last parked
+   (not the service, which never comes in front). That one goes to the top
+   of the list, where exec_unpark takes it. Returns its process, 0 if none
+   (the service alone, or nothing parked). */
+int exec_park_next(int ended) {
+  int want[2] = {ptab_giver_of(ended), exec_shell_parked()}, j = -1;
+  for (int w = 0; w < 2 && j < 0; w++)
+    for (int i = 0; want[w] > 0 && i < npark; i++)
+      if (parks[i]->proc == want[w] && !parks[i]->service)
+        j = i;
+  if (j < 0) {
+    if (!npark || park.service)
+      return 0;
+    return park.proc;
+  }
+  struct park_slot *t = parks[j];
+  int was = mx_di();
+  for (int k = j; k + 1 < npark; k++)
+    parks[k] = parks[k + 1];
+  parks[npark - 1] = t;
+  mx_irq_restore(was);
+  return t->proc;
 }
 
 /* a program ended: nothing of it is kept here (each park's record is
@@ -1429,6 +1449,9 @@ int exec_elf(int argc, const char *args, u32 args_len) {
   if (!dir[0])
     mx__fio_dir_of(path, dir);
   ptab_start(proc, npark ? park.proc : 0, path, dir);
+  /* the front history (step 9, part 2): its starter had the front, but
+     the service, which never has it */
+  ptab_giver(proc, npark && !park.service ? park.proc : 0);
   if (shell)
     ptab_shell(proc);
   core_fast = fast;
