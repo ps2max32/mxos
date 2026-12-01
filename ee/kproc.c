@@ -247,6 +247,17 @@ void kproc_side_begin(void *rec, int proc, void *state, u32 core_end, struct vm_
   mx_irq_restore(was);
 }
 
+/* As kproc_side_begin, in the command thread (kernel version 58, mx OS plan
+   step 9, part 3b: mx_front_give): the one in front goes beside while
+   another comes there; the front's state live again after it (empty until
+   the other's is loaded). */
+void kproc_side_begin_cmd(void *rec, int proc, void *state, u32 core_end, struct vm_space *space) {
+  int was = mx_di();
+  kproc_side_begin(rec, proc, state, core_end, space);
+  switch_to(0, 1);
+  mx_irq_restore(was);
+}
+
 /* rec no longer beside (in the command thread, the front's space live):
    its threads held (ksched_proc_hold) until it is in front again or ends,
    its own part of the state in its copy again (switch_to), its TLB entries

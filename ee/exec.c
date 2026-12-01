@@ -865,7 +865,9 @@ int exec_side_ended(int proc) {
    handlers out, all its threads suspended (end_park with the command thread
    as self), on top of the list, so that it is in front again when proc
    ends. 0, or -1. */
-int exec_front_switch(int proc, char *path) {
+/* keep (kernel version 58, mx_front_give): the one in front goes on beside
+   (its threads running, as one that started another beside it), not paused */
+int exec_front_switch(int proc, char *path, int keep) {
   int j = -1;
   for (int i = 0; i < npark; i++)
     if (parks[i]->proc == proc && !parks[i]->service)
@@ -876,7 +878,7 @@ int exec_front_switch(int proc, char *path) {
   struct park_slot *q = rec_new();
   if (!q)
     return -1;
-  if (end_park(mx_bios_get_thread_id(), 0, q->end_rec) < 0) {
+  if (end_park(mx_bios_get_thread_id(), keep, q->end_rec) < 0) {
     rec_free(q->blk);
     return -1;
   }
@@ -886,20 +888,26 @@ int exec_front_switch(int proc, char *path) {
     parks[k] = parks[k + 1];
   parks[npark - 1] = q;
   mx_irq_restore(was);
-  q->tid = user_tid, q->shell = shell, q->beside = 0;
+  q->tid = user_tid, q->shell = shell, q->beside = keep;
   q->pad_closes = pads_closed();
   q->space = core_vm && mx_vm_active() ? mx__vm_space_now() : 0;
   vm_kept += q->space != 0;
   q->core_pin = core_pin, q->core_pin_bytes = core_pin_bytes;
   q->proc = end_proc_front();
-  ptab_state(q->proc, MX_PROC_WAITING);
+  ptab_state(q->proc, keep ? MX_PROC_BESIDE : MX_PROC_WAITING);
   q->asid = mx__asid, q->core_off = mx__core_off, q->core_end = core_end;
   q->core_phys = core_phys, q->frames_hi = frames_hi, q->core_slots = core_slots;
   q->core_fast = core_fast, q->split = 0;
   q->largs = largs;
   end_state_save(q->state);
-  kproc_vu_save(q->side_rec);
-  q->vu_kept = 1;
+  if (keep) {
+    /* beside from now, as exec_park's: its part of the state its own, its
+       VU0 registers kept with it (switch_to) */
+    kproc_side_begin_cmd(q->side_rec, q->proc, q->state, core_end, q->space);
+  } else {
+    kproc_vu_save(q->side_rec);
+    q->vu_kept = 1;
+  }
   memcpy(q->path, path, sizeof q->path);
   q->on = 1;
   /* proc in front: as exec_unpark, without the end of a child */
@@ -1191,6 +1199,7 @@ static const struct mxk_services kernel = {
     .proc_event_mask = kmsg_event_mask,
     .perf_start = kperf_start,
     .perf_stop = kperf_stop,
+    .front_give = kproc_front_give,
     .vm_refill_hist = mx__vm_refill_hist,
     .vm_map_file_flags = mx__vm_map_file_flags,
     .proc_memory = ptab_memory,

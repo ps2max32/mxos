@@ -446,13 +446,14 @@ void side_end_now(void) {
 static volatile int front_want;
 static int front_kill;              /* a kill's status + 1 (kproc_front_kill) */
 static int front_home;              /* the home button's process (kproc_front_home) */
+static int front_keep;              /* the one in front goes on beside (kproc_front_give) */
 static volatile u32 front_seq, front_done; /* requests given, done */
 static int front_res[FRONT_WAITERS];       /* by request number */
 static int front_tid[FRONT_WAITERS];       /* the callers waiting */
 int front_pending(void) { return front_want; }
 void front_now(void) {
   int id = front_want;
-  int r = exec_front_switch(id, last_path);
+  int r = exec_front_switch(id, last_path, front_keep);
   if (r == 0)
     status_state(exec_in_shell() ? ST_MENU : ST_RUNNING, last_path);
   /* a kill of a paused one: in front now, it ends as by mx_proc_kill (the
@@ -466,7 +467,7 @@ void front_now(void) {
     struct mx_event e = {MX_EVENT_HOME, front_home, 0, 0};
     kmsg_post(id, &e, sizeof e);
   }
-  front_kill = 0, front_home = 0;
+  front_kill = 0, front_home = 0, front_keep = 0;
   front_res[front_seq % FRONT_WAITERS] = r;
   front_done = front_seq;
   front_want = 0;
@@ -474,7 +475,7 @@ void front_now(void) {
     if (front_tid[i])
       mx_bios_wakeup_thread(front_tid[i]);
 }
-static int front_request(int id, int kill, int home) {
+static int front_request(int id, int kill, int home, int keep) {
   int me = mx_bios_get_thread_id(), slot = -1;
   if (id <= 0 || me == cmd_thread_id())
     return -1;
@@ -485,7 +486,7 @@ static int front_request(int id, int kill, int home) {
         slot = i;
     if (!front_want && slot >= 0) {
       front_tid[slot] = me;
-      front_kill = kill, front_home = home;
+      front_kill = kill, front_home = home, front_keep = keep;
       u32 my = ++front_seq;
       front_want = id;
       mx_irq_restore(was);
@@ -504,7 +505,16 @@ static int front_request(int id, int kill, int home) {
 int kproc_front(int id) {
   if (id > 0 && id == end_proc_front())
     return 0;
-  return front_request(id, 0, 0);
+  return front_request(id, 0, 0, 0);
+}
+/* kernel version 58 (mx OS plan step 9, part 3b): the caller, the one in
+   front, gives the front to id (one that waits, is paused or runs beside, not
+   the service) and goes on beside it, as Linux's DRM master given up */
+int kproc_front_give(int id) {
+  int me = ksched_thread_proc(mx_bios_get_thread_id());
+  if (id <= 0 || me <= 0 || me != end_proc_front() || id == me)
+    return -1;
+  return front_request(id, 0, 0, 1);
 }
 /* <mx/kernel.h>'s proc_shell (version 25): is the caller the shell (in
    front, or beside the one in front) */
@@ -556,7 +566,7 @@ int kproc_in_front(void) {
   return me <= 0 || end_proc_front() <= 0 || me == end_proc_front();
 }
 int kproc_front_home(int shell, int from) {
-  return from > 0 ? front_request(shell, 0, from) : -1;
+  return from > 0 ? front_request(shell, 0, from, 0) : -1;
 }
 /* step 4d: mx_proc_kill of a process that waits or is paused: in front
    first (the command thread), then ended there */
@@ -564,7 +574,7 @@ int kproc_front_kill(int id, int status) {
   if (id <= 0 || id == ksched_thread_proc(mx_bios_get_thread_id()) || !exec_proc_parked(id) ||
       !ptab_waiting(id))
     return -1;
-  return front_request(id, (status & 0xFF) + 1, 0);
+  return front_request(id, (status & 0xFF) + 1, 0, 0);
 }
 
 void mxlink_return(int status) {

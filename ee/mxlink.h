@@ -131,6 +131,7 @@ void end_unpark_beside(const void *rec);
 /* kproc.c: a process beside the one in front (step 2e-2) */
 struct vm_space;
 void kproc_side_begin(void *rec, int proc, void *state, u32 core_end, struct vm_space *space);
+void kproc_side_begin_cmd(void *rec, int proc, void *state, u32 core_end, struct vm_space *space);
 /* exec.c's list of records: the kproc.c part of the i-th (0: none) */
 void *exec_rec_side(int i);
 u32 kproc_rec_size(void);
@@ -418,12 +419,13 @@ int kproc_is_side(int proc);
 int side_end_pending(void);
 void side_end_now(void);
 /* step 4d: another process in front */
-int exec_front_switch(int proc, char *path);
+int exec_front_switch(int proc, char *path, int keep);
 char *exec_park_path(void);
 void kproc_side_front(void *rec);
 void kproc_vu_save(void *rec);
 void kproc_vu_load(void *rec);
 int kproc_front(int id);
+int kproc_front_give(int id);
 int kproc_front_kill(int id, int status);
 int kproc_front_home(int shell, int from);
 int exec_shell_parked(void);
