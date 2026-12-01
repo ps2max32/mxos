@@ -1044,6 +1044,9 @@ static void set_args(int argc, const char *args, u32 len) {
 
 static const char *next_swap;
 void exec_swap(const char *swap) { next_swap = swap; }
+/* the next start in the background (kernel version 59, mx_proc_spawn_bg) */
+static int next_bg;
+void exec_bg(int bg) { next_bg = bg; }
 /* the working directory of the next start (kernel version 40): a program's
    start by another (main.c's launch: the dir it gave, else its own); ""
    for the kernel's own starts and the host's: the ELF's directory */
@@ -1200,6 +1203,8 @@ static const struct mxk_services kernel = {
     .perf_start = kperf_start,
     .perf_stop = kperf_stop,
     .front_give = kproc_front_give,
+    .proc_spawn_bg = kproc_spawn_bg,
+    .proc_main = kproc_main,
     .vm_refill_hist = mx__vm_refill_hist,
     .vm_map_file_flags = mx__vm_map_file_flags,
     .proc_memory = ptab_memory,
@@ -1295,11 +1300,14 @@ int exec_elf(int argc, const char *args, u32 args_len) {
   }
   shell = next_shell;
   next_shell = 0;
+  int bg = next_bg;
+  next_bg = 0;
   /* started by a program (kernel version 41): the display off until this one
      sets its own (its mx_display_apply, through gs_display), so the TV does
      not show the starter's last picture while this one loads and fills GS
-     memory */
-  if (npark && !park.service)
+     memory; not for one in the background, which gives the front back
+     before its main (the starter's picture stays) */
+  if (npark && !park.service && !bg)
     MX_R64(MX_GS_PMODE) = MX_SET(GS_PMODE_CRTMD, 1);
   static char dir[MX_FIO_CWD_MAX];
   memcpy(dir, next_dir, sizeof dir);
@@ -1474,6 +1482,8 @@ int exec_elf(int argc, const char *args, u32 args_len) {
   if (!dir[0])
     mx__fio_dir_of(path, dir);
   ptab_start(proc, npark ? park.proc : 0, path, dir);
+  if (bg)
+    ptab_bg(proc, 1);
   /* the front history (step 9, part 2): its starter had the front, but
      the service, which never has it */
   ptab_giver(proc, npark && !park.service ? park.proc : 0);

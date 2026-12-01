@@ -975,6 +975,27 @@ int kproc_spawn(int argc, const char *args, u32 args_len, const char *swap) {
 int kproc_spawn_in(const char *dir, int argc, const char *args, u32 args_len, const char *swap) {
   return launch(argc, args, args_len, swap, 2, dir);
 }
+/* kernel version 59 (mx OS plan step 9, part 3b2): a start in the
+   background. Started in front as by spawn, the program gives the front back
+   to the caller before its main (kproc_main: the caller's picture stays, the
+   display is not turned off), and runs beside it. The caller is back at once
+   with its process, as from spawn, and in front again soon after. */
+int kproc_spawn_bg(const char *dir, int argc, const char *args, u32 args_len, const char *swap) {
+  exec_bg(1);
+  int r = launch(argc, args, args_len, swap, 2, dir && dir[0] ? dir : 0);
+  exec_bg(0);
+  return r;
+}
+/* libmxk before main (kernel version 59): one started in the background
+   gives the front to its starter now */
+void kproc_main(void) {
+  int me = ksched_thread_proc(mx_bios_get_thread_id());
+  if (me <= 0 || !ptab_bg_take(me))
+    return;
+  int par = ptab_parent(me);
+  if (par > 0 && kproc_front_give(par) < 0)
+    con_log(CON_RED, "process %d: the front not given back to %d", me, par);
+}
 
 /* proc_service (kernel version 18): the caller, a program with its core at a
    run of its own and without VM, stays beside every program in front from

@@ -30,6 +30,7 @@ struct ptab {
      then go to a new start when the table is full) */
   u8 told, reaped;
   u8 top; /* started by the kernel or the host (its parent 0 then), not by a program */
+  u8 bg;  /* started in the background: gives the front back before its main (kernel version 59) */
   u32 seq; /* the order of starts: the oldest ended entry is used again first */
   u32 core_lo, core_hi;
   u32 fast_lo; /* its core's fast part: fast_lo to core_hi */
@@ -260,6 +261,20 @@ void ptab_reap(int proc) {
   struct ptab *e = find(proc);
   if (e && !e->state)
     e->reaped = 1;
+}
+/* started in the background (kernel version 59): set at its start, taken
+   (read and cleared) before its main */
+void ptab_bg(int proc, int bg) {
+  struct ptab *e = find(proc);
+  if (e && e->state)
+    e->bg = (u8)bg;
+}
+int ptab_bg_take(int proc) {
+  struct ptab *e = find(proc);
+  int bg = e && e->state && e->bg;
+  if (e)
+    e->bg = 0;
+  return bg;
 }
 /* has proc not ended */
 int ptab_alive(int proc) {
