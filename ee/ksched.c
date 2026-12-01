@@ -531,7 +531,7 @@ int ksched_proc_new(void) {
   int was = mx_di();
   for (int n = 0; n < 255; n++) {
     last = last % 255 + 1;
-    if (!proc_used(last)) {
+    if (!proc_used(last) && !ptab_id_taken(last)) { /* not a zombie's (step 9, part 3) */
       mx_irq_restore(was);
       return last;
     }

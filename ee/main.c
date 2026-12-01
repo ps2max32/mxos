@@ -419,7 +419,8 @@ void end_told(int proc, int status) {
   int par = proc > 0 ? ptab_parent(proc) : 0;
   if (par > 0 && ptab_alive(par)) {
     struct mx_event e = {MX_EVENT_END, proc, status, 0};
-    kmsg_post(par, &e, sizeof e);
+    if (kmsg_post(par, &e, sizeof e) >= 0)
+      ptab_told(proc); /* it has the status: the entry may go when the table is full */
   }
 }
 static int sound_stop(u32 proc);
@@ -839,6 +840,22 @@ static int caller_path(const char *path, char *out, u32 room) {
 
 static int launch(int argc, const char *args, u32 args_len, const char *swap, int beside,
                   const char *dir) {
+  /* only the one in front starts a program in front (a service has its own
+     way, below). One beside whose program in front has ended (its child:
+     gone from the process list at once, ptab_end) while the kernel still
+     cleans up after it waits until it is in front again, then starts (as
+     Linux's fork right after a child's exit). Before anything here is
+     written: a start from beside went into that cleanup (exec_park took the
+     ended one's state for its own), and the PS2 hung (k96_ends zombie). */
+  if (mx_bios_get_thread_id() != cmd_thread_id() && !exec_service_caller()) {
+    int me = ksched_thread_proc(mx_bios_get_thread_id());
+    for (int w = 0; w < 5000 && me > 0 && me != end_proc_front() && exec_proc_parked(me) &&
+                    end_proc_front() > 0 && !ptab_alive(end_proc_front());
+         w++)
+      mx_sleep_us(1000);
+    if (me > 0 && me != end_proc_front())
+      return -1;
+  }
   u32 n = swap ? strlen(swap) : 0;
   if (n >= sizeof launch_swap)
     n = 0;

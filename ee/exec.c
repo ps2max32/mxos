@@ -359,9 +359,11 @@ static int park_done, park_status;
 static struct vm_space *front_space; /* the program in front's, while vm_kept */
 int exec_vm_kept(void) { return VM_KEPT; }
 struct vm_space *exec_front_space(void) { return front_space; }
+/* the space of the top one that waits; not one beside, whose space is live
+   only under its own ASID (kproc.c's switch_to) */
 static struct vm_space *parked_space(void) {
   for (int i = npark - 1; i >= 0; i--)
-    if (parks[i]->space)
+    if (parks[i]->space && !parks[i]->beside)
       return parks[i]->space;
   return 0;
 }
@@ -562,27 +564,6 @@ static int calls_of(int proc) {
   }
   return n;
 }
-static void core_split(struct park_slot *q) {
-  if (!q->space || q->split || q->core_fast >= q->core_end || !q->proc)
-    return;
-  for (int w = 0; w < 1000 && calls_of(q->proc); w++)
-    mx_sleep_us(1000);
-  if (calls_of(q->proc))
-    return; /* still waits for the IOP: whole */
-  static u32 keep[2 * 25];
-  int n = ksched_proc_stacks(q->proc, keep, 25);
-  if (mx__vm_core_split(q->space, q->core_fast, q->core_end - q->core_fast,
-                        q->core_phys + (q->core_fast - LOW), keep, n) < 0)
-    return;
-  q->split = 1;
-  if (q->beside)
-    kproc_side_split(q->side_rec, q->core_fast);
-  ptab_split(q->proc, 1);
-  con_log(CON_GREY, "  process %d: its core's fast part (%u KiB) as pages, %d stacks kept", q->proc,
-          (q->core_end - q->core_fast) >> 10, n);
-}
-/* back in front: its fast part whole again where it was, before its core
-   is mapped and its state read */
 /* a process's threads held (ksched_proc_hold), but never while one of them
    has the VM's lock: core_join takes it, and would wait for ever (that
    thread, in a fault of its own, runs on once it is let go) */
@@ -597,6 +578,34 @@ static void proc_hold(int proc) {
     mx_sleep_us(1000);
   }
 }
+static void core_split(struct park_slot *q) {
+  if (!q->space || q->split || q->core_fast >= q->core_end || !q->proc)
+    return;
+  for (int w = 0; w < 1000 && calls_of(q->proc); w++)
+    mx_sleep_us(1000);
+  if (calls_of(q->proc))
+    return; /* still waits for the IOP: whole */
+  /* beside: its threads held while its core becomes pages, as at
+     core_join (one that ran meanwhile would find its pages half made) */
+  if (q->beside)
+    proc_hold(q->proc);
+  static u32 keep[2 * 25];
+  int n = ksched_proc_stacks(q->proc, keep, 25);
+  int r = mx__vm_core_split(q->space, q->core_fast, q->core_end - q->core_fast,
+                            q->core_phys + (q->core_fast - LOW), keep, n);
+  if (q->beside)
+    ksched_proc_hold(q->proc, 0);
+  if (r < 0)
+    return;
+  q->split = 1;
+  if (q->beside)
+    kproc_side_split(q->side_rec, q->core_fast);
+  ptab_split(q->proc, 1);
+  con_log(CON_GREY, "  process %d: its core's fast part (%u KiB) as pages, %d stacks kept", q->proc,
+          (q->core_end - q->core_fast) >> 10, n);
+}
+/* back in front: its fast part whole again where it was, before its core
+   is mapped and its state read */
 static void core_join(struct park_slot *q) {
   if (!q->split)
     return;
@@ -663,11 +672,14 @@ int kproc_wait(int id, int *status, int nohang) {
   if ((!npark || park.service) && last_child == id) {
     if (status)
       *status = last_child_status;
+    ptab_reap(id);
     return 1;
   }
   /* one that ended while this one was not the one it went back to (step 4d:
      it was brought in front, then the other again): the table knows */
   int r = ptab_status(id, status);
+  if (r == 1)
+    ptab_reap(id); /* its parent has it: no longer a zombie */
   if (r == 1 || (r == 0 && nohang))
     return r;
   return -1;
@@ -1299,6 +1311,10 @@ int exec_elf(int argc, const char *args, u32 args_len) {
   int fd = mx_fio_open(path, MX_FIO_RDONLY);
   if (fd < 0)
     return fail(-1, path, "cannot open");
+  /* a process table full of the living and of zombies whose status may be
+     asked for (step 9, part 3): no start, as Linux's fork */
+  if (ksched_active() && !ptab_room())
+    return fail(fd, path, "no room in the process table");
   if (mx_fio_read(fd, &eh, sizeof eh) != sizeof eh || eh.ident[0] != 0x7f ||
       eh.ident[1] != 'E' || eh.ident[2] != 'L' || eh.ident[3] != 'F' ||
       eh.machine != 8 /* MIPS */)

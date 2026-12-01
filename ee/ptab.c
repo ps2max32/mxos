@@ -24,6 +24,11 @@ struct ptab {
   u8 service, shell;
   int proc, parent, status;
   int giver; /* the process that was in front when this one came there (step 9, part 2) */
+  /* ended (state 0), a zombie as Linux's (step 9, part 3) until its status is
+     no longer asked for: its parent had it (mx_proc_wait), ended, or was
+     told by an event (as a Linux parent that ignores SIGCHLD: its entry may
+     then go to a new start when the table is full) */
+  u8 told, reaped;
   u32 seq; /* the order of starts: the oldest ended entry is used again first */
   u32 core_lo, core_hi;
   u32 fast_lo; /* its core's fast part: fast_lo to core_hi */
@@ -49,20 +54,44 @@ static char cwd0[MX_FIO_CWD_MAX];
 
 /* a program's start: its process (1-255), the one that started it (0: the
    kernel or the host), its path, its working directory */
+/* an entry a start may take: unused, else the oldest that ended and whose
+   status is not asked for (reaped first, then told), 0 if none */
+static int free_entry(const struct ptab *t) { return !t->used; }
+static struct ptab *entry_for_start(void) {
+  struct ptab *e = 0;
+  for (int i = 0; !e && i < PTAB_N; i++)
+    if (free_entry(&tab[i]))
+      e = &tab[i];
+  for (int pass = 0; pass < 2 && !e; pass++)
+    for (int i = 0; i < PTAB_N; i++) {
+      struct ptab *t = &tab[i];
+      if (t->used && !t->state && (pass ? t->told : t->reaped) && (!e || t->seq < e->seq))
+        e = t;
+    }
+  return e;
+}
+/* is there room for a start (exec.c asks before it loads a program; as
+   Linux's fork fails with EAGAIN) */
+int ptab_room(void) { return entry_for_start() != 0; }
+/* ksched.c: the number of a zombie whose status may be asked for is not
+   given to a new process (a living one's is taken by its threads; the entry
+   of one that a restart ended without its end is used again by the next with
+   its number, as the service after the restart) */
+int ptab_id_taken(int proc) {
+  struct ptab *e = find(proc);
+  return e && !e->state && !e->reaped && !e->told;
+}
+
 void ptab_start(int proc, int parent, const char *path, const char *cwd) {
   if (proc == 0)
     memcpy(cwd0, cwd, MX_FIO_CWD_MAX);
   if (proc <= 0)
     return;
   struct ptab *e = find(proc); /* a number used again (after a restart) */
-  for (int i = 0; !e && i < PTAB_N; i++)
-    if (!tab[i].used)
-      e = &tab[i];
-  for (int i = 0; !e && i < PTAB_N; i++) /* the oldest that ended */
-    if (!tab[i].state && (!e || tab[i].seq < e->seq))
-      e = &tab[i];
   if (!e)
-    return; /* all 8 alive: cannot be today (at most 3) */
+    e = entry_for_start();
+  if (!e)
+    return; /* exec.c asked ptab_room first */
   memset(e, 0, sizeof *e);
   e->used = 1, e->state = MX_PROC_FRONT;
   e->proc = proc, e->parent = parent;
@@ -201,9 +230,25 @@ void ptab_end(int proc, int status) {
   if (!e || !e->state)
     return;
   e->state = 0, e->status = status;
+  e->reaped = e->parent <= 0; /* the kernel's or the host's: nobody asks */
   for (int i = 0; i < PTAB_N; i++)
-    if (tab[i].used && tab[i].state && tab[i].parent == proc)
-      tab[i].parent = e->parent;
+    if (tab[i].used && tab[i].parent == proc) {
+      if (tab[i].state)
+        tab[i].parent = e->parent;
+      else
+        tab[i].reaped = 1; /* a zombie of it: no one asks for it now */
+    }
+}
+/* its parent was told of its end (an event), or had its status */
+void ptab_told(int proc) {
+  struct ptab *e = find(proc);
+  if (e && !e->state)
+    e->told = 1;
+}
+void ptab_reap(int proc) {
+  struct ptab *e = find(proc);
+  if (e && !e->state)
+    e->reaped = 1;
 }
 /* has proc not ended */
 int ptab_alive(int proc) {
@@ -226,8 +271,11 @@ int ptab_giver_of(int proc) {
    left in front would block the host link's commands */
 void ptab_end_all(int status) {
   for (int i = 0; i < PTAB_N; i++)
-    if (tab[i].used && tab[i].state)
-      tab[i].state = 0, tab[i].status = status;
+    if (tab[i].used) {
+      if (tab[i].state)
+        tab[i].state = 0, tab[i].status = status;
+      tab[i].reaped = 1;
+    }
 }
 
 /* its file's name (without the path), "" for none: a notification's source */
