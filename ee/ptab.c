@@ -29,6 +29,7 @@ struct ptab {
      told by an event (as a Linux parent that ignores SIGCHLD: its entry may
      then go to a new start when the table is full) */
   u8 told, reaped;
+  u8 top; /* started by the kernel or the host (its parent 0 then), not by a program */
   u32 seq; /* the order of starts: the oldest ended entry is used again first */
   u32 core_lo, core_hi;
   u32 fast_lo; /* its core's fast part: fast_lo to core_hi */
@@ -82,6 +83,13 @@ int ptab_id_taken(int proc) {
   return e && !e->state && !e->reaped && !e->told;
 }
 
+/* the exit status of the last process the kernel or the host started: a
+   run's status when the run ends (the end marker), also when a process it
+   left (an orphan, the kernel's child now) ended after it, as a shell's $?
+   is the program's, not its children's */
+static int top_status KEPT;
+int ptab_top_status(void) { return top_status; }
+
 void ptab_start(int proc, int parent, const char *path, const char *cwd) {
   if (proc == 0)
     memcpy(cwd0, cwd, MX_FIO_CWD_MAX);
@@ -95,6 +103,7 @@ void ptab_start(int proc, int parent, const char *path, const char *cwd) {
   memset(e, 0, sizeof *e);
   e->used = 1, e->state = MX_PROC_FRONT;
   e->proc = proc, e->parent = parent;
+  e->top = parent <= 0;
   e->seq = ++seq;
   u32 n = (u32)strlen(path), max = sizeof e->name - 1;
   if (n > max)
@@ -231,6 +240,8 @@ void ptab_end(int proc, int status) {
     return;
   e->state = 0, e->status = status;
   e->reaped = e->parent <= 0; /* the kernel's or the host's: nobody asks */
+  if (e->top)
+    top_status = status;
   for (int i = 0; i < PTAB_N; i++)
     if (tab[i].used && tab[i].parent == proc) {
       if (tab[i].state)

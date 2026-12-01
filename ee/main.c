@@ -1818,7 +1818,7 @@ static void emu_main(void) {
   if (returned) {
     mx_printf("mxkernel: %s returned, exit status %d\n", last_path, (int)last_status);
     bios_calls_report(0);
-    mx_printf("@@PS2TEST_END@@ status=%d\n", (int)last_status);
+    mx_printf("@@PS2TEST_END@@ status=%d\n", ptab_top_status());
     stopped();
   }
   restarts = 1;
@@ -2072,7 +2072,7 @@ static void after_program(void) {
   /* not for INIT.ELF (kernel version 47): a console that connects later is
      sent the boot's lines, and its marker ended the host's next run there */
   if (returned && !launch_argc && !exec_park_service() && !quiet_end && init_state != 1)
-    mx_printf("@@PS2TEST_END@@ status=%d\n", (int)last_status);
+    mx_printf("@@PS2TEST_END@@ status=%d\n", ptab_top_status());
   quiet_end = 0;
   int came_back = (int)returned;
   returned = 0;

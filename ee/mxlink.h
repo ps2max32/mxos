@@ -398,6 +398,7 @@ int ptab_status(int proc, int *status);
 int ptab_parent(int proc);
 int ptab_alive(int proc);
 int ptab_room(void);
+int ptab_top_status(void);
 int ptab_id_taken(int proc);
 void ptab_told(int proc);
 void ptab_reap(int proc);
