@@ -9,7 +9,10 @@
 
    Priorities as the BIOS's: lower is first; the ready thread of the lowest
    number runs, in turn among equals. The idle thread (below all) spins
-   when nothing is ready. */
+   when nothing is ready. Since kernel version 57 (mx OS plan step 9, part
+   3a) a thread of a process not in front comes after every thread of the
+   one in front and of the kernel, whatever its number (as Linux's
+   SCHED_IDLE against real time): it runs when they all wait. */
 
 #include <mx/bios.h>
 #include <mx/debug.h>
@@ -69,6 +72,15 @@ static struct kth *thread(int id) {
   return id >= 1 && id <= NTHREADS && th[id].state != T_FREE ? &th[id] : 0;
 }
 
+/* the order of t: its priority, a process not in front's after all of the
+   front's and the kernel's, the idle thread after all */
+static u32 rank(const struct kth *t) {
+  if (id_of((struct kth *)t) == idle_id)
+    return 0x200u | t->prio;
+  int front = end_proc_front();
+  return (t->proc && front > 0 && t->proc != front ? 0x100u : 0) | t->prio;
+}
+
 static int runnable(struct kth *t) {
   return (t->state == T_READY || t->state == T_RUN) && !t->suspended && !t->held;
 }
@@ -78,7 +90,7 @@ static void made_ready(struct kth *t) {
   t->state = T_READY;
   t->seq = ++seq;
   struct kth *c = cur();
-  if (!t->suspended && (!runnable(c) || t->prio < c->prio))
+  if (!t->suspended && (!runnable(c) || rank(t) < rank(c)))
     ksched_need = 1;
 }
 
@@ -93,7 +105,7 @@ struct kctx *ksched_pick(void) {
     struct kth *t = &th[i];
     if (!runnable(t))
       continue;
-    if (!best || t->prio < best->prio || (t->prio == best->prio && t->seq < best->seq))
+    if (!best || rank(t) < rank(best) || (rank(t) == rank(best) && t->seq < best->seq))
       best = t;
   }
   if (!best) {
@@ -262,9 +274,9 @@ static int k_change_thread_priority(int id, int prio) {
   if (t == cur()) {
     /* lower now: a ready one may come first */
     for (int i = 1; i <= NTHREADS; i++)
-      if (runnable(&th[i]) && &th[i] != t && th[i].prio < t->prio)
+      if (runnable(&th[i]) && &th[i] != t && rank(&th[i]) < rank(t))
         ksched_need = 1;
-  } else if (t->state == T_READY && !t->suspended && t->prio < cur()->prio)
+  } else if (t->state == T_READY && !t->suspended && rank(t) < rank(cur()))
     ksched_need = 1;
   give_way(was);
   return old;
