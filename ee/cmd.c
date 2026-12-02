@@ -248,6 +248,10 @@ static void cmd_thread(void *arg) {
       side_end_now();
       continue;
     }
+    if (free_pending()) {
+      free_now();
+      continue;
+    }
     if (end_pending()) {
       program_ended();
       continue;
@@ -259,7 +263,7 @@ static void cmd_thread(void *arg) {
         if (exec_park_service())
           exec_park_start_failed(); /* the service goes on beside none */
         else if (exec_parked())
-          exec_unpark(-1); /* the program that started it goes on */
+          exec_unpark(-1, 1); /* the program that started it goes on */
         else
           status_state(ST_READY, 0);
       } else if (exec_parked())

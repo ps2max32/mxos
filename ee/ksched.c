@@ -73,12 +73,15 @@ static struct kth *thread(int id) {
 }
 
 /* the order of t: its priority, a process not in front's after all of the
-   front's and the kernel's, the idle thread after all */
+   front's and the kernel's (with the front free: after the kernel's), the
+   idle thread after all */
 static u32 rank(const struct kth *t) {
   if (id_of((struct kth *)t) == idle_id)
     return 0x200u | t->prio;
-  int front = end_proc_front();
-  return (t->proc && front > 0 && t->proc != front ? 0x100u : 0) | t->prio;
+  /* with the front free (kernel version 61) no process is the front: the
+     last one there ended, and a number of it must not rank first */
+  int front = exec_running() ? end_proc_front() : 0;
+  return (t->proc && t->proc != front ? 0x100u : 0) | t->prio;
 }
 
 static int runnable(struct kth *t) {

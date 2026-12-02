@@ -358,7 +358,10 @@ static int park_done, park_status;
    pinned (core_place). Its end gives both back (kvm_front_gone). */
 static struct vm_space *front_space; /* the program in front's, while vm_kept */
 int exec_vm_kept(void) { return VM_KEPT; }
-struct vm_space *exec_front_space(void) { return front_space; }
+/* the space live when none beside runs (kproc.c's switch_to); with the front
+   free (kernel version 61) the kernel's: a space beside left live there was
+   never freed at its end (mx__vm_space_free keeps the live one), one a run */
+struct vm_space *exec_front_space(void) { return front_space ? front_space : !user_tid ? boot_space : 0; }
 /* the space of the top one that waits; not one beside, whose space is live
    only under its own ASID (kproc.c's switch_to) */
 static struct vm_space *parked_space(void) {
@@ -520,7 +523,6 @@ int exec_proc_parked(int proc) {
 }
 /* the program a parked one started (proc_spawn, proc_wait; kernel version
    14): its process once it runs, and the last one's end */
-static int last_child, last_child_status;
 /* before a start: its process, or -1, comes in park.child (exec_park_started,
    exec_park_start_failed); a failed start's -1 is not the next one's */
 /* the caller's own (a thread of a parked program: the service's may ask
@@ -535,8 +537,7 @@ static struct park_slot *own_park(void) {
 void exec_park_wait_set(void) {
   struct park_slot *q = own_park();
   q->waiter = mx_bios_get_thread_id();
-  if (q->child < 0)
-    q->child = 0;
+  q->child = 0; /* this start's (kernel version 61: an earlier one's may have ended beside) */
 }
 void exec_park_wait_clear(void) {
   int was = mx_di();
@@ -646,43 +647,57 @@ void exec_park_start_failed(void) {
   if (park.waiter)
     mx_bios_wakeup_thread(park.waiter);
 }
-/* the command thread: the program in front ended, the service stays */
-void exec_front_ended(int status) {
+/* the command thread: the program in front ended and the front is free
+   (kernel version 61, mx OS plan step 9, part 3c1): those beside it go on;
+   the one that started it, waiting for it, is woken */
+void exec_front_ended(int ended, int status) {
   kvm_front_gone(); /* also when it did not end by its mx_exit (a kill, a crash) */
-  last_child = park.child, last_child_status = status;
+  (void)status;
   /* its END: main.c's end_told, to its parent */
-  park.child = 0;
-  if (park.waiter)
-    mx_bios_wakeup_thread(park.waiter);
+  for (int i = 0; i < npark; i++)
+    if (parks[i]->child == ended) {
+      parks[i]->child = 0;
+      if (parks[i]->waiter)
+        mx_bios_wakeup_thread(parks[i]->waiter);
+    }
+}
+/* one beside, not a service, runs (it may claim the free front) */
+int exec_beside_others(void) {
+  for (int i = 0; i < npark; i++)
+    if (parks[i]->beside && !parks[i]->service)
+      return 1;
+  return 0;
+}
+/* the service's process, else 0 */
+int exec_service_proc(void) {
+  for (int i = 0; i < npark; i++)
+    if (parks[i]->service)
+      return parks[i]->proc;
+  return 0;
 }
 /* 1: ended, its status in *status; 0: it runs (nohang); -1: not a program
-   this one started */
+   this one started. Kernel version 61: by the table alone, wherever the
+   caller is (in front, beside); its end wakes it (ptab_wait_wake), and it is
+   ended for this call only once the kernel is done with it (before, the host
+   link's start right after its kill of the shell ran into the shell's end) */
 int kproc_wait(int id, int *status, int nohang) {
-  if (id <= 0)
+  int me = ksched_thread_proc(mx_bios_get_thread_id());
+  if (id <= 0 || (me > 0 && ptab_parent(id) != me && ptab_alive(id)))
     return -1;
-  if (npark && park.child == id) {
-    if (nohang)
-      return 0;
+  for (;;) {
     int was = mx_di();
-    park.waiter = mx_bios_get_thread_id();
+    int r = ptab_status(id, status);
+    if (r == 1 && !ptab_done(id))
+      r = 0; /* ended, the kernel still cleans up after it (a start now froze the EE) */
+    if (r == 0 && !nohang)
+      ptab_wait_set(id, mx_bios_get_thread_id());
     mx_irq_restore(was);
-    while (npark && park.child == id)
-      mx_bios_sleep_thread();
+    if (r == 1)
+      ptab_reap(id); /* its parent has it: no longer a zombie */
+    if (r != 0 || nohang)
+      return r;
+    mx_bios_sleep_thread();
   }
-  if ((!npark || park.service) && last_child == id) {
-    if (status)
-      *status = last_child_status;
-    ptab_reap(id);
-    return 1;
-  }
-  /* one that ended while this one was not the one it went back to (step 4d:
-     it was brought in front, then the other again): the table knows */
-  int r = ptab_status(id, status);
-  if (r == 1)
-    ptab_reap(id); /* its parent has it: no longer a zombie */
-  if (r == 1 || (r == 0 && nohang))
-    return r;
-  return -1;
 }
 
 int kproc_list(struct mx_proc_info *p, int max) { return ptab_list(p, max); }
@@ -746,17 +761,20 @@ int exec_park(int beside) {
 
 /* in the command thread, the other ended (or did not start: status -1): the
    one it was started by is in front again */
-void exec_unpark(int status) {
+/* end 0 (kernel version 61): not after an end, the front was free (a claim) */
+void exec_unpark(int status, int end) {
   int ended = end_proc_front(); /* before its state is the other's */
-  kperf_end(ended); /* its samples, before its end is told */
-  kvm_front_gone();
+  if (end) {
+    kperf_end(ended); /* its samples, before its end is told */
+    kvm_front_gone();
+  }
   /* beside: its threads held until it is in front again, before its core
      is whole again (core_join moves its pages back to their frames: a
      thread of it that ran meanwhile touched them half moved, and
      k94_coreout's hung on the PS2 now and then) */
   int side = 0;
   if (park.beside) {
-    side = kproc_side();
+    side = park.proc;
     proc_hold(side);
     kproc_side_end(park.side_rec);
   }
@@ -802,21 +820,22 @@ void exec_unpark(int status) {
   else
     end_unpark_beside(park.end_rec);
   park.on = 0;
-  int child = park.child, waiter = park.waiter, beside = park.beside;
+  int waiter = park.waiter, beside = park.beside;
   ptab_state(park.proc, MX_PROC_FRONT);
   void *blk = park.blk;
   int was = mx_di();
   npark--; /* park is another slot from here (a service's, below it) */
   mx_irq_restore(was);
   rec_free(blk);
-  park_status = status;
-  park_done = 1;
-  last_child = child, last_child_status = status;
+  if (end) {
+    park_status = status;
+    park_done = 1;
+  }
   /* its END: main.c's end_told, to its parent (step 9, part 2) */
   (void)ended;
   if (side)
     ksched_proc_hold(side, 0);
-  if (waiter) {
+  if (waiter && end) {
     if (!beside) /* its thread held itself (main.c, launch) */
       ksched_proc_hold(ksched_thread_proc(waiter), 0);
     mx_bios_wakeup_thread(waiter);
@@ -842,6 +861,9 @@ int exec_side_ended(int proc) {
   void *pin = q->core_pin;
   u32 pin_bytes = q->core_pin_bytes;
   int service = q->service;
+  for (int i = 0; i < npark; i++)
+    if (parks[i]->child == proc)
+      parks[i]->child = 0; /* its starter's record of it (it ended beside) */
   kproc_side_remove(q->side_rec);
   end_side_off(proc);
   int was = mx_di();
@@ -954,7 +976,6 @@ int exec_front_switch(int proc, char *path, int keep) {
   else
     end_unpark(t->end_rec);
   ptab_state(proc, MX_PROC_FRONT);
-  ptab_giver(proc, q->proc); /* when it ends, the one paused for it comes back */
   memcpy(path, t->path, sizeof t->path);
   int held = t->beside;
   rec_free(t->blk);
@@ -964,31 +985,27 @@ int exec_front_switch(int proc, char *path, int keep) {
   return 0;
 }
 
-/* The front history (mx OS plan step 9, part 2): the program in front
-   ended; who comes there is the one that gave it the front, if it waits, is
-   paused or runs beside, else the shell if it does, else the last parked
-   (not the service, which never comes in front). That one goes to the top
-   of the list, where exec_unpark takes it. Returns its process, 0 if none
-   (the service alone, or nothing parked). */
-int exec_park_next(int ended) {
-  int want[2] = {ptab_giver_of(ended), exec_shell_parked()}, j = -1;
-  for (int w = 0; w < 2 && j < 0; w++)
-    for (int i = 0; want[w] > 0 && i < npark; i++)
-      if (parks[i]->proc == want[w] && !parks[i]->service)
-        j = i;
-  if (j < 0) {
-    if (!npark || park.service)
-      return 0;
-    return park.proc;
-  }
+/* The front was free (kernel version 61, mx OS plan step 9, part 3c1): proc,
+   beside or paused, to the top of the list, where exec_unpark takes it; -1
+   when it is not there (a service never comes in front). */
+int exec_park_top(int proc) {
+  int j = -1;
+  for (int i = 0; proc > 0 && i < npark; i++)
+    if (parks[i]->proc == proc && !parks[i]->service)
+      j = i;
+  if (j < 0 || user_tid)
+    return -1;
   struct park_slot *t = parks[j];
   int was = mx_di();
   for (int k = j; k + 1 < npark; k++)
     parks[k] = parks[k + 1];
   parks[npark - 1] = t;
   mx_irq_restore(was);
-  return t->proc;
+  return 0;
 }
+/* the one in front gave the front up (exec_park(1) in its thread): its fast
+   part becomes pages at the next program's start */
+void exec_park_released(void) { park.split_due = 1; }
 
 /* a program ended: nothing of it is kept here (each park's record is
    freed when it is in front again or ends) */
@@ -1003,6 +1020,7 @@ int exec_park_drop(void) {
     kproc_side_end(park.side_rec); /* held: its threads end with the other's */
   end_drop(park.end_rec);
   ptab_end(park.proc, -1); /* it ends with the other */
+  ptab_wait_wake(park.proc);
   park.on = 0;
   park.state = 0;
   void *blk = park.blk;
@@ -1047,6 +1065,9 @@ void exec_swap(const char *swap) { next_swap = swap; }
 /* the next start in the background (kernel version 59, mx_proc_spawn_bg) */
 static int next_bg;
 void exec_bg(int bg) { next_bg = bg; }
+/* the process that starts the next program (main.c's launch); 0: the kernel */
+static int next_parent;
+void exec_parent(int proc) { next_parent = proc; }
 /* the working directory of the next start (kernel version 40): a program's
    start by another (main.c's launch: the dir it gave, else its own); ""
    for the kernel's own starts and the host's: the ELF's directory */
@@ -1306,12 +1327,14 @@ int exec_elf(int argc, const char *args, u32 args_len) {
   next_shell = 0;
   int bg = next_bg;
   next_bg = 0;
+  int parent = next_parent;
+  next_parent = 0;
   /* started by a program (kernel version 41): the display off until this one
      sets its own (its mx_display_apply, through gs_display), so the TV does
      not show the starter's last picture while this one loads and fills GS
      memory; not for one in the background, which gives the front back
      before its main (the starter's picture stays) */
-  if (npark && !park.service && !bg)
+  if (parent > 0 && !bg && parent != exec_service_proc())
     MX_R64(MX_GS_PMODE) = MX_SET(GS_PMODE_CRTMD, 1);
   static char dir[MX_FIO_CWD_MAX];
   memcpy(dir, next_dir, sizeof dir);
@@ -1485,12 +1508,11 @@ int exec_elf(int argc, const char *args, u32 args_len) {
   int proc = ksched_active() ? ksched_proc_new() : 0;
   if (!dir[0])
     mx__fio_dir_of(path, dir);
-  ptab_start(proc, npark ? park.proc : 0, path, dir);
+  /* its parent: the program that started it, else (the kernel's own start:
+     the service, the shell, INIT.ELF) the service */
+  ptab_start(proc, parent > 0 ? parent : exec_service_proc(), path, dir);
   if (bg)
     ptab_bg(proc, 1);
-  /* the front history (step 9, part 2): its starter had the front, but
-     the service, which never has it */
-  ptab_giver(proc, npark && !park.service ? park.proc : 0);
   if (shell)
     ptab_shell(proc);
   core_fast = fast;

@@ -411,6 +411,8 @@ void exec_started(const char *path) {
 /* step 4c: a process beside the one in front that ended (its mx_exit or a
    crash in one of its threads): the command thread takes it away alone */
 static volatile int side_ending;
+static void after_program(void);
+static char *parked_top(void);
 int side_end_pending(void) { return side_ending; }
 /* a process's end to its parent's event port (kernel version 15; since 55,
    mx OS plan step 9, part 2: by the parent's id, whatever it does now, and
@@ -433,7 +435,18 @@ void side_end_now(void) {
   con_log(status ? CON_RED : CON_GREY, "process %d beside%s ended, exit status %d; the one in front goes on",
           proc, service > 0 ? " (the service)" : "", status);
   end_told(proc, status);
+  ptab_wait_wake(proc);
   side_ending = 0;
+  /* kernel version 61: the front free and none beside goes on (the host's
+     program ended beside after its child): the end of the run */
+  if (service <= 0 && !exec_running() && !exec_beside_others() && !launch_argc && !ending) {
+    returned = 1;
+    returns++;
+    last_status = (u32)status;
+    if (exec_park_service())
+      kswap_host_end();
+    after_program();
+  }
 }
 
 /* step 4d (proc_front): the command thread switches; the caller sleeps
@@ -447,13 +460,27 @@ static volatile int front_want;
 static int front_kill;              /* a kill's status + 1 (kproc_front_kill) */
 static int front_home;              /* the home button's process (kproc_front_home) */
 static int front_keep;              /* the one in front goes on beside (kproc_front_give) */
+static int front_free;              /* only while the front is free (a claim of it, version 61) */
+/* the front free (kernel version 61): the kernel's text screen until one
+   claims it or is given it */
+static volatile int free_show;
+static void screen(void);
 static volatile u32 front_seq, front_done; /* requests given, done */
 static int front_res[FRONT_WAITERS];       /* by request number */
 static int front_tid[FRONT_WAITERS];       /* the callers waiting */
 int front_pending(void) { return front_want; }
+/* kernel version 61: proc in front while the front is free (none in front:
+   the one in front ended or gave it up), as at the end of its child */
+static int front_from_free(int id) {
+  if (exec_running() || ending || launch_argc || exec_park_top(id) < 0)
+    return -1;
+  memcpy(last_path, parked_top(), sizeof last_path);
+  exec_unpark(0, 0);
+  return 0;
+}
 void front_now(void) {
   int id = front_want;
-  int r = exec_front_switch(id, last_path, front_keep);
+  int r = !exec_running() ? front_from_free(id) : front_free ? -1 : exec_front_switch(id, last_path, front_keep);
   if (r == 0)
     status_state(exec_in_shell() ? ST_MENU : ST_RUNNING, last_path);
   /* a kill of a paused one: in front now, it ends as by mx_proc_kill (the
@@ -467,7 +494,7 @@ void front_now(void) {
     struct mx_event e = {MX_EVENT_HOME, front_home, 0, 0};
     kmsg_post(id, &e, sizeof e);
   }
-  front_kill = 0, front_home = 0, front_keep = 0;
+  front_kill = 0, front_home = 0, front_keep = 0, front_free = 0;
   front_res[front_seq % FRONT_WAITERS] = r;
   front_done = front_seq;
   front_want = 0;
@@ -475,7 +502,7 @@ void front_now(void) {
     if (front_tid[i])
       mx_bios_wakeup_thread(front_tid[i]);
 }
-static int front_request(int id, int kill, int home, int keep) {
+static int front_request(int id, int kill, int home, int keep, int free) {
   int me = mx_bios_get_thread_id(), slot = -1;
   if (id <= 0 || me == cmd_thread_id())
     return -1;
@@ -486,7 +513,7 @@ static int front_request(int id, int kill, int home, int keep) {
         slot = i;
     if (!front_want && slot >= 0) {
       front_tid[slot] = me;
-      front_kill = kill, front_home = home, front_keep = keep;
+      front_kill = kill, front_home = home, front_keep = keep, front_free = free;
       u32 my = ++front_seq;
       front_want = id;
       mx_irq_restore(was);
@@ -505,7 +532,7 @@ static int front_request(int id, int kill, int home, int keep) {
 int kproc_front(int id) {
   if (id > 0 && id == end_proc_front())
     return 0;
-  return front_request(id, 0, 0, 0);
+  return front_request(id, 0, 0, 1, 0); /* the caller beside it (version 61) */
 }
 /* kernel version 58 (mx OS plan step 9, part 3b): the caller, the one in
    front, gives the front to id (one that waits, is paused or runs beside, not
@@ -514,7 +541,7 @@ int kproc_front_give(int id) {
   int me = ksched_thread_proc(mx_bios_get_thread_id());
   if (id <= 0 || me <= 0 || me != end_proc_front() || id == me)
     return -1;
-  return front_request(id, 0, 0, 1);
+  return front_request(id, 0, 0, 1, 0);
 }
 /* <mx/kernel.h>'s proc_shell (version 25): is the caller the shell (in
    front, or beside the one in front) */
@@ -553,10 +580,18 @@ int kproc_shell(void) {
    its process is in front (the one in front ended, or mx_proc_front or the
    home button brought it there). A paused process's threads are held, so
    only one beside comes here. */
+/* Kernel version 61 (mx OS plan step 9, part 3c1): while the front is free
+   it claims it (as a program that opens the screen when no one has it); a
+   service does not (it never draws). */
 void kproc_front_wait(void) {
   int me = ksched_active() ? ksched_thread_proc(mx_bios_get_thread_id()) : 0;
-  while (me > 0 && end_proc_front() > 0 && me != end_proc_front())
+  if (me <= 0 || me == exec_service_proc())
+    return;
+  while (me != end_proc_front() && (end_proc_front() > 0 || exec_proc_parked(me))) {
+    if (!exec_running() && kproc_front_claim() == 0)
+      return;
     mx_sleep_us(20000);
+  }
 }
 /* step 4d: the home button in process from (home.c, in its thread): the
    shell in front, told by an event (MX_EVENT_HOME) */
@@ -566,7 +601,7 @@ int kproc_in_front(void) {
   return me <= 0 || end_proc_front() <= 0 || me == end_proc_front();
 }
 int kproc_front_home(int shell, int from) {
-  return from > 0 ? front_request(shell, 0, from, 0) : -1;
+  return from > 0 ? front_request(shell, 0, from, 0, 0) : -1;
 }
 /* step 4d: mx_proc_kill of a process that waits or is paused: in front
    first (the command thread), then ended there */
@@ -574,7 +609,7 @@ int kproc_front_kill(int id, int status) {
   if (id <= 0 || id == ksched_thread_proc(mx_bios_get_thread_id()) || !exec_proc_parked(id) ||
       !ptab_waiting(id))
     return -1;
-  return front_request(id, (status & 0xFF) + 1, 0, 0);
+  return front_request(id, (status & 0xFF) + 1, 0, 1, 0); /* the caller beside (version 61) */
 }
 
 void mxlink_return(int status) {
@@ -860,11 +895,27 @@ static int launch(int argc, const char *args, u32 args_len, const char *swap, in
   if (mx_bios_get_thread_id() != cmd_thread_id() && !exec_service_caller()) {
     int me = ksched_thread_proc(mx_bios_get_thread_id());
     for (int w = 0; w < 5000 && me > 0 && me != end_proc_front() && exec_proc_parked(me) &&
-                    end_proc_front() > 0 && !ptab_alive(end_proc_front());
+                    (ending || (exec_running() && end_proc_front() > 0 && !ptab_alive(end_proc_front())));
          w++)
       mx_sleep_us(1000);
-    if (me > 0 && me != end_proc_front())
+    /* kernel version 61: with the front free, one beside claims it first */
+    if (me > 0 && me != end_proc_front() && !exec_running())
+      kproc_front_claim();
+    if (me > 0 && (me != end_proc_front() || !exec_running()))
       return -1;
+  }
+  /* kernel version 61: a start that waits for the program's end (mxlink_launch,
+     mxlink_launch_beside) is a spawn and a wait: the caller goes on beside,
+     as every starter */
+  if (beside < 2 && mx_bios_get_thread_id() != cmd_thread_id() && !exec_service_caller()) {
+    int child = launch(argc, args, args_len, swap, 2, dir);
+    int st = -1;
+    if (child > 0 && kproc_wait(child, &st, 0) != 1)
+      st = -1;
+    /* back in front, as these calls promise, when the front is free */
+    if (!exec_running() || ksched_thread_proc(mx_bios_get_thread_id()) == end_proc_front())
+      kproc_front_claim();
+    return st;
   }
   u32 n = swap ? strlen(swap) : 0;
   if (n >= sizeof launch_swap)
@@ -914,6 +965,7 @@ static int launch(int argc, const char *args, u32 args_len, const char *swap, in
     /* a host's run with a swap file on host: (mxlink's app: host:mxswap.txt) */
     if (!strncmp(launch_swap, "host:", 5))
       kswap_host(launch_swap);
+    exec_parent(ksched_thread_proc(mx_bios_get_thread_id()));
     return service_start(argc);
   }
   /* a program with its core at a run of its own and without VM waits for
@@ -928,6 +980,7 @@ static int launch(int argc, const char *args, u32 args_len, const char *swap, in
       iop_last = mx_iop_last_module();
     exec_swap(launch_swap[0] ? launch_swap : 0);
     exec_park_wait_set();
+    exec_parent(ksched_thread_proc(mx_bios_get_thread_id()));
     cmd_launch(argc, launch_args, launch_len);
     if (beside == 2) {
       /* spawn: back once it runs, with its process; -1 if it did not start
@@ -988,10 +1041,11 @@ int kproc_spawn_bg(const char *dir, int argc, const char *args, u32 args_len, co
 }
 /* The front's manager (kernel version 60, mx OS plan step 9, part 3b3): one
    process at a time decides who is in front, as Linux's logind and
-   compositor; the role ends with it. Without one the kernel keeps today's
-   rules: a program's start gives it the front, its end gives the front back
-   to the one that gave it, and an ancestor of the one in front may claim it
-   (a shell from its game). */
+   compositor; the role ends with it. Without one an ancestor of the one in
+   front may claim it (a shell from its game). Since version 61 (part 3c1)
+   the end of the one in front leaves the front free (no front history): any
+   process may claim it then, as a program opens the screen when no one has
+   it. */
 static int front_mgr;
 static int manager(void) { return front_mgr > 0 && ptab_alive(front_mgr) ? front_mgr : 0; }
 static int caller_proc(void) { return ksched_thread_proc(mx_bios_get_thread_id()); }
@@ -1009,34 +1063,55 @@ int kproc_front_take(int id) {
     return -1;
   if (id == end_proc_front())
     return 0;
-  return front_request(id, 0, 0, 1);
+  return front_request(id, 0, 0, 1, 0);
 }
-/* the front to the caller: the manager, or without one an ancestor of the
-   one in front; the one in front goes on beside */
+/* the front to the caller: when it is free (version 61), the manager, or
+   without one an ancestor of the one in front; the one in front goes on
+   beside */
 int kproc_front_claim(void) {
   int me = caller_proc(), front = end_proc_front();
   if (me <= 0)
     return -1;
-  if (me == front)
+  if (me == front && exec_running())
     return 0;
+  if (!exec_running())
+    return front_request(me, 0, 0, 1, 1);
   int m = manager(), may = m == me;
   for (int p = front > 0 ? ptab_parent(front) : 0, n = 0; !m && p > 0 && n < 16; p = ptab_parent(p), n++)
     if (p == me)
       may = 1;
-  return may ? front_request(me, 0, 0, 1) : -1;
+  return may ? front_request(me, 0, 0, 1, 0) : -1;
 }
-/* the one in front gives the front up: to the manager, without one to the
-   one that gave it the front; it goes on beside */
+/* the one in front gives the front up: to the manager, without one (kernel
+   version 61) the front is free (the kernel's text screen until one claims
+   it); it goes on beside */
 int kproc_front_release(void) {
   int me = caller_proc();
-  if (me <= 0 || me != end_proc_front())
+  if (me <= 0 || me != end_proc_front() || !exec_running() ||
+      mx_bios_get_thread_id() == cmd_thread_id())
     return -1;
   int to = manager();
-  if (!to || to == me)
-    to = ptab_giver_of(me);
-  if (to <= 0 || to == me || !exec_proc_parked(to))
+  if (to && to != me)
+    return front_request(to, 0, 0, 1, 0);
+  /* in its own thread, as a start beside does (launch) */
+  if (exec_park(1) < 0)
     return -1;
-  return front_request(to, 0, 0, 1);
+  exec_park_released();
+  memcpy(parked_top(), last_path, sizeof last_path);
+  pads_close();
+  free_show = 1;
+  cmd_wake();
+  return 0;
+}
+/* the command thread: the front was given up, none in front */
+int free_pending(void) { return free_show; }
+void free_now(void) {
+  free_show = 0;
+  if (exec_running())
+    return;
+  con_init();
+  screen();
+  status_state(ST_READY, 0);
 }
 
 /* libmxk before main (kernel version 59): one started in the background
@@ -1715,7 +1790,6 @@ void screen_net(void) {
   con_line(ROW_HELP, CON_GREY, "ps2client -h %s execee host:<elf> [args]", ip);
 }
 
-static void screen(void);
 /* kvideo.c: a new video mode while the console is what the TV shows */
 void screen_again(void) {
   con_init();
@@ -2204,7 +2278,7 @@ static void after_program(void) {
     /* the service, which starts the shell (mx_proc_service) */
     service_try = 1;
     cmd_launch(service_argc, service_args, service_len);
-  } else if (shell_there()) {
+  } else if (shell_there() && !exec_shell_parked()) {
     /* it is told what came back: argv[1] the program, argv[2] its status */
     static char args[256];
     u32 n = (u32)strlen(shell_path()) + 1;
@@ -2294,29 +2368,22 @@ void program_ended(void) {
   if (threads_left || semas_left || calls_left)
     con_log(CON_RED, "the end left %u threads, %u semaphores, %u IOP calls, %u RPC packets",
             threads_left, semas_left, calls_left & 0xFF, calls_left >> 8);
-  /* who comes in front: the front history (mx OS plan step 9, part 2) */
-  int next = exec_park_next(ended);
-  if (!next && exec_park_service()) {
-    /* a service beside: it stays, and is told (kernel version 18) */
-    kswap_host_end(); /* MXOS's swap file again after a host's run on its own */
-    exec_front_ended((int)last_status);
-    end_told(ended, (int)last_status);
-    after_program();
-    mx_debug_flush();
-    mx_debug_sinks(MX_SINK_SIO | MX_SINK_TTY);
-    return;
-  }
-  if (next) {
-    /* the program that gave it the front goes on (step 2c; step 9, part 2) */
-    con_log(last_status ? CON_RED : CON_GREEN, "%s returned, exit status %d: back to %s", last_path,
-            (int)last_status, parked_top());
-    memcpy(last_path, parked_top(), sizeof last_path);
-    exec_unpark((int)last_status);
-    end_told(ended, (int)last_status);
-    status_state(exec_in_shell() ? ST_MENU : ST_RUNNING, last_path);
+  /* the front is free (kernel version 61, mx OS plan step 9, part 3c1: no
+     front history): those beside go on, the one that started it is told,
+     and one of them claims the front when it draws again (kproc_front_wait)
+     or the manager gives it */
+  exec_front_ended(ended, (int)last_status);
+  end_told(ended, (int)last_status);
+  ptab_wait_wake(ended);
+  if (exec_beside_others()) {
+    con_log(last_status ? CON_RED : CON_GREEN, "%s returned, exit status %d; the front is free", last_path,
+            (int)last_status);
+    status_state(ST_READY, 0);
     mx_debug_flush();
     mx_debug_sinks(MX_SINK_SIO | MX_SINK_TTY); /* a libmxk program's */
     return;
   }
+  if (exec_park_service())
+    kswap_host_end(); /* MXOS's swap file again after a host's run on its own */
   after_program();
 }

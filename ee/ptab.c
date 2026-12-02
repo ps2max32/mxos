@@ -23,7 +23,8 @@ struct ptab {
   u8 used, state; /* MX_PROC_*, 0: ended */
   u8 service, shell;
   int proc, parent, status;
-  int giver; /* the process that was in front when this one came there (step 9, part 2) */
+  int waiter; /* a thread in mx_proc_wait for it (kernel version 61), 0: none */
+  u8 done;    /* ended and the kernel is done with it (ptab_wait_wake) */
   /* ended (state 0), a zombie as Linux's (step 9, part 3) until its status is
      no longer asked for: its parent had it (mx_proc_wait), ended, or was
      told by an event (as a Linux parent that ignores SIGCHLD: its entry may
@@ -239,7 +240,7 @@ void ptab_end(int proc, int status) {
   struct ptab *e = find(proc);
   if (!e || !e->state)
     return;
-  e->state = 0, e->status = status;
+  e->state = 0, e->status = status, e->done = 0;
   e->reaped = e->parent <= 0; /* the kernel's or the host's: nobody asks */
   if (e->top)
     top_status = status;
@@ -282,14 +283,22 @@ int ptab_alive(int proc) {
   return e && e->state;
 }
 /* the front history (step 9, part 2): who was in front when proc came there */
-void ptab_giver(int proc, int giver) {
+/* kernel version 61: a thread waits for proc's end (kproc_wait); its end,
+   once the kernel is done with it (the command thread), wakes it */
+void ptab_wait_set(int proc, int tid) {
   struct ptab *e = find(proc);
   if (e)
-    e->giver = giver;
+    e->waiter = tid;
 }
-int ptab_giver_of(int proc) {
+void ptab_wait_wake(int proc) {
   struct ptab *e = find(proc);
-  return e ? e->giver : 0;
+  if (e)
+    e->done = 1;
+  if (e && e->waiter) {
+    int t = e->waiter;
+    e->waiter = 0;
+    mx_bios_wakeup_thread(t);
+  }
 }
 
 /* the host's reset: every process ends (the service and the shell start
@@ -300,7 +309,7 @@ void ptab_end_all(int status) {
     if (tab[i].used) {
       if (tab[i].state)
         tab[i].state = 0, tab[i].status = status;
-      tab[i].reaped = 1;
+      tab[i].reaped = 1, tab[i].done = 1, tab[i].waiter = 0;
     }
 }
 
@@ -341,6 +350,11 @@ int ptab_status(int proc, int *status) {
   if (status)
     *status = e->status;
   return 1;
+}
+/* ended, and the kernel is done with it: 1; still ending or running: 0 */
+int ptab_done(int proc) {
+  struct ptab *e = find(proc);
+  return !e || (!e->state && e->done);
 }
 int ptab_waiting(int proc) {
   struct ptab *e = find(proc);
