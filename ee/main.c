@@ -986,6 +986,59 @@ int kproc_spawn_bg(const char *dir, int argc, const char *args, u32 args_len, co
   exec_bg(0);
   return r;
 }
+/* The front's manager (kernel version 60, mx OS plan step 9, part 3b3): one
+   process at a time decides who is in front, as Linux's logind and
+   compositor; the role ends with it. Without one the kernel keeps today's
+   rules: a program's start gives it the front, its end gives the front back
+   to the one that gave it, and an ancestor of the one in front may claim it
+   (a shell from its game). */
+static int front_mgr;
+static int manager(void) { return front_mgr > 0 && ptab_alive(front_mgr) ? front_mgr : 0; }
+static int caller_proc(void) { return ksched_thread_proc(mx_bios_get_thread_id()); }
+int kproc_front_manager(void) {
+  int me = caller_proc(), m = manager();
+  if (me <= 0 || (m && m != me))
+    return -1;
+  front_mgr = me;
+  return 0;
+}
+/* the manager: the front to id; the one in front goes on beside */
+int kproc_front_take(int id) {
+  int me = caller_proc();
+  if (me <= 0 || me != manager() || id <= 0)
+    return -1;
+  if (id == end_proc_front())
+    return 0;
+  return front_request(id, 0, 0, 1);
+}
+/* the front to the caller: the manager, or without one an ancestor of the
+   one in front; the one in front goes on beside */
+int kproc_front_claim(void) {
+  int me = caller_proc(), front = end_proc_front();
+  if (me <= 0)
+    return -1;
+  if (me == front)
+    return 0;
+  int m = manager(), may = m == me;
+  for (int p = front > 0 ? ptab_parent(front) : 0, n = 0; !m && p > 0 && n < 16; p = ptab_parent(p), n++)
+    if (p == me)
+      may = 1;
+  return may ? front_request(me, 0, 0, 1) : -1;
+}
+/* the one in front gives the front up: to the manager, without one to the
+   one that gave it the front; it goes on beside */
+int kproc_front_release(void) {
+  int me = caller_proc();
+  if (me <= 0 || me != end_proc_front())
+    return -1;
+  int to = manager();
+  if (!to || to == me)
+    to = ptab_giver_of(me);
+  if (to <= 0 || to == me || !exec_proc_parked(to))
+    return -1;
+  return front_request(to, 0, 0, 1);
+}
+
 /* libmxk before main (kernel version 59): one started in the background
    gives the front to its starter now */
 void kproc_main(void) {
