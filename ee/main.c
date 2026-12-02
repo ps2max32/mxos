@@ -2375,6 +2375,24 @@ void program_ended(void) {
   exec_front_ended(ended, (int)last_status);
   end_told(ended, (int)last_status);
   ptab_wait_wake(ended);
+  /* without a manager its starter, when it is still there, has the front
+     again (as a shell has the terminal after its job): a shell that sets up
+     its graphics again (its interrupts are the front's) before its next
+     frame waited for them beside it, its screen black. Until the manager
+     decides (mx OS plan step 9, part 3c3). */
+  {
+    int par = ptab_parent(ended);
+    static char gone[sizeof last_path];
+    memcpy(gone, last_path, sizeof gone);
+    if (!manager() && par > 0 && exec_proc_parked(par) && front_from_free(par) == 0) {
+      con_log(last_status ? CON_RED : CON_GREEN, "%s returned, exit status %d: back to %s", gone,
+              (int)last_status, last_path);
+      status_state(exec_in_shell() ? ST_MENU : ST_RUNNING, last_path);
+      mx_debug_flush();
+      mx_debug_sinks(MX_SINK_SIO | MX_SINK_TTY); /* a libmxk program's */
+      return;
+    }
+  }
   if (exec_beside_others()) {
     con_log(last_status ? CON_RED : CON_GREEN, "%s returned, exit status %d; the front is free", last_path,
             (int)last_status);
