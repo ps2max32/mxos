@@ -464,6 +464,9 @@ static int front_free;              /* only while the front is free (a claim of 
 /* the front free (kernel version 61): the kernel's text screen until one
    claims it or is given it */
 static volatile int free_show;
+static volatile int service_up; /* the boot's service gave the front up (kproc_main) */
+static volatile int boot_next = -1; /* proc_service's answer; -1: not started yet */
+static int service_asked, boot_launch;
 static void screen(void);
 static volatile u32 front_seq, front_done; /* requests given, done */
 static int front_res[FRONT_WAITERS];       /* by request number */
@@ -862,15 +865,6 @@ static char *parked_top(void) { return exec_park_path(); }
 
 /* in a service's thread: the program in launch_args started in front by the
    command thread, waited for: its process, -1 if it did not start */
-static int service_start(int argc) {
-  exec_park_wait_set();
-  cmd_launch(argc, launch_args, launch_len);
-  int child;
-  while (!(child = exec_park_child()))
-    mx_bios_sleep_thread();
-  exec_park_wait_clear();
-  return child;
-}
 
 /* the program in front when a service has none of its own: the shell, or on
    PCSX2 host:mxload.txt's; 0: none */
@@ -892,7 +886,7 @@ static int launch(int argc, const char *args, u32 args_len, const char *swap, in
      Linux's fork right after a child's exit). Before anything here is
      written: a start from beside went into that cleanup (exec_park took the
      ended one's state for its own), and the PS2 hung (k96_ends zombie). */
-  if (mx_bios_get_thread_id() != cmd_thread_id() && !exec_service_caller()) {
+  if (mx_bios_get_thread_id() != cmd_thread_id()) {
     int me = ksched_thread_proc(mx_bios_get_thread_id());
     for (int w = 0; w < 5000 && me > 0 && me != end_proc_front() && exec_proc_parked(me) &&
                     (ending || (exec_running() && end_proc_front() > 0 && !ptab_alive(end_proc_front())));
@@ -907,7 +901,7 @@ static int launch(int argc, const char *args, u32 args_len, const char *swap, in
   /* kernel version 61: a start that waits for the program's end (mxlink_launch,
      mxlink_launch_beside) is a spawn and a wait: the caller goes on beside,
      as every starter */
-  if (beside < 2 && mx_bios_get_thread_id() != cmd_thread_id() && !exec_service_caller()) {
+  if (beside < 2 && mx_bios_get_thread_id() != cmd_thread_id()) {
     int child = launch(argc, args, args_len, swap, 2, dir);
     int st = -1;
     if (child > 0 && kproc_wait(child, &st, 0) != 1)
@@ -956,17 +950,13 @@ static int launch(int argc, const char *args, u32 args_len, const char *swap, in
       launch_dir[0] = 0;
   }
   exec_dir(launch_dir);
-  /* a service beside (kernel version 18): its spawn starts the program in
-     front when none runs, and it stays beside */
+  /* a service's start (kernel version 62: the ordinary way, the free front
+     claimed above) is a host's run: the text screen after it (version 20),
+     its swap file on host: (mxlink's app: host:mxswap.txt) */
   if (exec_service_caller()) {
-    if (beside != 2 || exec_running())
-      return -1;
-    no_shell = 1; /* kernel version 20: after it the text screen, as a host's */
-    /* a host's run with a swap file on host: (mxlink's app: host:mxswap.txt) */
+    no_shell = 1;
     if (!strncmp(launch_swap, "host:", 5))
       kswap_host(launch_swap);
-    exec_parent(ksched_thread_proc(mx_bios_get_thread_id()));
-    return service_start(argc);
   }
   /* a program with its core at a run of its own and without VM waits for
      the other, in its own thread (not the command thread's takeover) */
@@ -1112,6 +1102,23 @@ void free_now(void) {
   con_init();
   screen();
   status_state(ST_READY, 0);
+  mx_debug_flush();
+  mx_debug_sinks(MX_SINK_SIO | MX_SINK_TTY); /* none in front: the kernel's log to the host again */
+  if (service_up) {
+    /* the service runs beside: the program in front that comes next (the
+       shell), as proc_service started it before version 62 */
+    service_up = 0;
+    int argc = 0;
+    launch_len = default_args(launch_args, sizeof launch_args, &argc);
+    exec_dir(0); /* the shell: in its ELF's directory */
+    if (!argc) {
+      boot_next = 0;
+      return;
+    }
+    exec_swap(0);
+    boot_launch = 1;
+    cmd_launch(argc, launch_args, launch_len);
+  }
 }
 
 /* libmxk before main (kernel version 59): one started in the background
@@ -1123,41 +1130,46 @@ void kproc_main(void) {
   int par = ptab_parent(me);
   if (par > 0 && kproc_front_give(par) < 0)
     con_log(CON_RED, "process %d: the front not given back to %d", me, par);
+  /* the kernel's own (the boot's service, version 62): the front free, and
+     the boot goes on (free_now: the shell, on PCSX2 host:mxload.txt's) */
+  if (par <= 0) {
+    if (ptab_is_service(me))
+      service_up = 1, service_try = 0;
+    if (kproc_front_release() < 0)
+      con_log(CON_RED, "process %d: the front not given up", me);
+  }
 }
 
-/* proc_service (kernel version 18): the caller, a program with its core at a
-   run of its own and without VM, stays beside every program in front from
-   now on; the program in front that would have come next (the shell) starts
-   now. 0 (its process when one started), -1 when it cannot. */
+/* proc_service (kernel version 18; since 62 information only: the kernel
+   starts a service in the background, and the boot goes on by itself): for
+   a service, once, the process the boot started after it (the shell, on
+   PCSX2 host:mxload.txt's), 0 none; -1 for another caller or again. */
 int kproc_service(void) {
-  if (exec_parked() || mx_bios_get_thread_id() == cmd_thread_id() || exec_park(1) < 0)
+  if (!exec_service_caller() || service_asked)
     return -1;
-  exec_park_service_set();
-  service_try = 0;
-  memcpy(parked_top(), last_path, sizeof last_path);
-  pads_close();
-  int argc = 0;
-  launch_len = default_args(launch_args, sizeof launch_args, &argc);
-  exec_dir(0); /* the shell: in its ELF's directory */
-  if (!argc) {
-    status_state(ST_READY, 0); /* none in front: ready for the host */
-    return 0;
+  service_asked = 1;
+  /* still in front (its libmxk did not give the front up before its main):
+     now, and the boot goes on */
+  int me = ksched_thread_proc(mx_bios_get_thread_id());
+  if (me == end_proc_front() && exec_running()) {
+    ptab_bg_take(me);
+    service_up = 1, service_try = 0;
+    kproc_front_release();
   }
-  exec_swap(0);
-  int child = service_start(argc);
-  return child > 0 ? child : 0;
+  while (boot_next < 0)
+    mx_sleep_us(10000);
+  return boot_next;
+}
+/* cmd.c: the boot's program after the service started (its process) or did
+   not (0) */
+void boot_started(int proc) {
+  if (boot_launch)
+    boot_next = proc > 0 ? proc : 0, boot_launch = 0;
 }
 
 /* proc_kill: the program in front ended by another process as if it had
    called mx_exit(status), without the restart (which would end the caller
    too): -1 when that cannot be */
-/* the shell ended by the service (the host link, for the host): the
-   restart, its IOP kept and cleaned up, as for the takeover of old, not
-   reset with the modules read again: the card did not answer after it (the
-   shell's drivers, in the middle of a call) */
-static int shell_stopped;
-/* its end prints no test end marker: the host's run is the next program */
-static s32 quiet_end KEPT = 0;
 
 int kproc_kill(int id, int status) {
   /* one beside, the service too (mx OS plan step 9, part 2): it ends alone,
@@ -1187,10 +1199,8 @@ int kproc_kill(int id, int status) {
   ptab_end(id, (int)last_status);
   /* kernel version 20: a service (the host link) ended it: the text screen
      after it, not the shell, until the next reset */
-  if (exec_service_caller()) {
+  if (exec_service_caller())
     no_shell = 1;
-    shell_stopped = exec_in_shell();
-  }
   ending = 1;
   cmd_wake();
   return 0;
@@ -2040,10 +2050,13 @@ static void emu_main(void) {
     stopped();
   }
   /* with a service (host:services.txt), host:mxload.txt's program comes
-     after it, in front (mx_proc_service) */
+     after it, in front, once it runs beside (kernel version 62: free_now) */
   if (service_there()) {
     memcpy(emu_args, args, len);
     emu_len = len, emu_argc = words;
+    service_try = 1, boot_next = -1, service_asked = 0;
+    exec_bg(1);
+    exec_service_next();
     cmd_launch(service_argc, service_args, service_len);
     mx_bios_exit_delete_thread();
   }
@@ -2229,9 +2242,8 @@ static void after_program(void) {
      marker. Before mxlink says it is ready, so that it cannot end the next run. */
   /* not for INIT.ELF (kernel version 47): a console that connects later is
      sent the boot's lines, and its marker ended the host's next run there */
-  if (returned && !launch_argc && !exec_park_service() && !quiet_end && init_state != 1)
+  if (returned && !launch_argc && !exec_park_service() && init_state != 1)
     mx_printf("@@PS2TEST_END@@ status=%d\n", ptab_top_status());
-  quiet_end = 0;
   int came_back = (int)returned;
   returned = 0;
   if (service_try && came_back) {
@@ -2275,8 +2287,11 @@ static void after_program(void) {
     launch_shell = 0;
     cmd_launch(argc, launch_args, launch_len);
   } else if (!exec_parked() && !service_off && service_there()) {
-    /* the service, which starts the shell (mx_proc_service) */
-    service_try = 1;
+    /* the service, in the background (kernel version 62): once it runs
+       beside the shell comes (kproc_main, free_now) */
+    service_try = 1, boot_next = -1, service_asked = 0;
+    exec_bg(1);
+    exec_service_next();
     cmd_launch(service_argc, service_args, service_len);
   } else if (shell_there() && !exec_shell_parked()) {
     /* it is told what came back: argv[1] the program, argv[2] its status */
@@ -2327,16 +2342,11 @@ void program_ended(void) {
     mx__vm_tlb_again();
   mx_irq_restore(was);
   kirq_on();
-  /* the shell ended by the service: always the restart, as the takeover
-     did (without it the next program crashed at once, before its first
-     line: something of the shell's went on) */
+  /* kernel version 62: the shell ended by the service ends as any program
+     (its restart lost those beside, the service among them) */
   kperf_end(end_proc_front()); /* a profiled program's samples (kperf.c) */
-  if (shell_stopped || !iop_kept() || iop_cleanup_checked() < 0) {
-    if (shell_stopped)
-      launch_cleanup = 1, quiet_end = 1;
-    shell_stopped = 0;
+  if (!iop_kept() || iop_cleanup_checked() < 0)
     restart();
-  }
   u32 threads_left, semas_left, calls_left;
   end_counts(&threads_left, &semas_left, &calls_left);
   end_reset_state();
@@ -2384,7 +2394,7 @@ void program_ended(void) {
     int par = ptab_parent(ended);
     static char gone[sizeof last_path];
     memcpy(gone, last_path, sizeof gone);
-    if (!manager() && par > 0 && exec_proc_parked(par) && front_from_free(par) == 0) {
+    if (!manager() && par > 0 && !ptab_is_service(par) && exec_proc_parked(par) && front_from_free(par) == 0) {
       con_log(last_status ? CON_RED : CON_GREEN, "%s returned, exit status %d: back to %s", gone,
               (int)last_status, last_path);
       status_state(exec_in_shell() ? ST_MENU : ST_RUNNING, last_path);

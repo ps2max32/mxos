@@ -517,7 +517,7 @@ int exec_shell_parked(void) {
 }
 int exec_proc_parked(int proc) {
   for (int i = 0; proc > 0 && i < npark; i++)
-    if (parks[i]->proc == proc && !parks[i]->service)
+    if (parks[i]->proc == proc)
       return 1;
   return 0;
 }
@@ -627,20 +627,11 @@ void exec_park_started(void) {
 
 /* ---- a service (kernel version 18): it stays beside each program in front -- */
 
-void exec_park_service_set(void) {
-  park.service = 1;
-  ptab_service(park.proc);
-}
 /* the program in front was started by the service (none waits above it) */
 int exec_park_service(void) { return npark && park.service; }
-/* in the service's threads: the one beside is the caller */
-int exec_service_caller(void) {
-  int caller = ksched_thread_proc(mx_bios_get_thread_id());
-  for (int i = 0; i < npark; i++)
-    if (parks[i]->service && parks[i]->proc == caller)
-      return 1;
-  return 0;
-}
+/* the caller is a service (kernel version 62: the role from the boot's
+   configuration, in front or beside) */
+int exec_service_caller(void) { return ptab_is_service(ksched_thread_proc(mx_bios_get_thread_id())); }
 /* the command thread: the service's program did not start */
 void exec_park_start_failed(void) {
   park.child = -1;
@@ -742,7 +733,7 @@ int exec_park(int beside) {
   q->core_fast = core_fast, q->split = 0, q->split_due = 0;
   q->largs = largs;
   end_state_save(q->state);
-  park_done = 0, q->waiter = 0, q->child = 0, q->service = 0;
+  park_done = 0, q->waiter = 0, q->child = 0, q->service = ptab_is_service(q->proc);
   q->on = 1;
   int was = mx_di();
   parks[npark] = q;
@@ -892,7 +883,7 @@ int exec_side_ended(int proc) {
 int exec_front_switch(int proc, char *path, int keep) {
   int j = -1;
   for (int i = 0; i < npark; i++)
-    if (parks[i]->proc == proc && !parks[i]->service)
+    if (parks[i]->proc == proc)
       j = i;
   if (j < 0 || !user_tid || !core_moved || !on_libmxk || !end_tables_known() || !vm_boot)
     return -1;
@@ -991,7 +982,7 @@ int exec_front_switch(int proc, char *path, int keep) {
 int exec_park_top(int proc) {
   int j = -1;
   for (int i = 0; proc > 0 && i < npark; i++)
-    if (parks[i]->proc == proc && !parks[i]->service)
+    if (parks[i]->proc == proc)
       j = i;
   if (j < 0 || user_tid)
     return -1;
@@ -1068,6 +1059,9 @@ void exec_bg(int bg) { next_bg = bg; }
 /* the process that starts the next program (main.c's launch); 0: the kernel */
 static int next_parent;
 void exec_parent(int proc) { next_parent = proc; }
+/* the next program is the boot's service (kernel version 62: a role only) */
+static int next_service;
+void exec_service_next(void) { next_service = 1; }
 /* the working directory of the next start (kernel version 40): a program's
    start by another (main.c's launch: the dir it gave, else its own); ""
    for the kernel's own starts and the host's: the ELF's directory */
@@ -1327,8 +1321,8 @@ int exec_elf(int argc, const char *args, u32 args_len) {
   next_shell = 0;
   int bg = next_bg;
   next_bg = 0;
-  int parent = next_parent;
-  next_parent = 0;
+  int parent = next_parent, service = next_service;
+  next_parent = 0, next_service = 0;
   /* started by a program (kernel version 41): the display off until this one
      sets its own (its mx_display_apply, through gs_display), so the TV does
      not show the starter's last picture while this one loads and fills GS
@@ -1513,6 +1507,8 @@ int exec_elf(int argc, const char *args, u32 args_len) {
   ptab_start(proc, parent > 0 ? parent : exec_service_proc(), path, dir);
   if (bg)
     ptab_bg(proc, 1);
+  if (service)
+    ptab_service(proc);
   if (shell)
     ptab_shell(proc);
   core_fast = fast;

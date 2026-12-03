@@ -234,7 +234,7 @@ static void cmd_thread(void *arg) {
   (void)arg;
   for (;;) {
     while (!pkt_new && !launch_argc && !end_pending() && !side_end_pending() && !front_pending() &&
-           !dev_pending())
+           !dev_pending() && !free_pending())
       mx_bios_sleep_thread();
     if (dev_pending()) {
       dev_now(); /* a device came or went (kernel version 26) */
@@ -259,7 +259,9 @@ static void cmd_thread(void *arg) {
     if (launch_argc) {
       int argc = launch_argc;
       launch_argc = 0;
-      if (exec_elf(argc, launch_args, launch_len) < 0) {
+      int ok = exec_elf(argc, launch_args, launch_len) >= 0;
+      boot_started(ok ? end_proc_front() : 0); /* proc_service's answer (kernel version 62) */
+      if (!ok) {
         if (exec_park_service())
           exec_park_start_failed(); /* the service goes on beside none */
         else if (exec_parked())

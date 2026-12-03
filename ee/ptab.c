@@ -223,6 +223,10 @@ void ptab_state(int proc, int state) {
   if (e && e->state)
     e->state = (u8)state;
 }
+int ptab_is_service(int proc) {
+  struct ptab *e = find(proc);
+  return e && e->service;
+}
 void ptab_service(int proc) {
   struct ptab *e = find(proc);
   if (e)
