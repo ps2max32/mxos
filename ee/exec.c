@@ -592,6 +592,7 @@ static void core_split(struct park_slot *q) {
     proc_hold(q->proc);
   static u32 keep[2 * 25];
   int n = ksched_proc_stacks(q->proc, keep, 25);
+
   int r = mx__vm_core_split(q->space, q->core_fast, q->core_end - q->core_fast,
                             q->core_phys + (q->core_fast - LOW), keep, n);
   if (q->beside)
@@ -613,6 +614,7 @@ static void core_join(struct park_slot *q) {
   u32 t0 = mx_count();
   mx__vm_core_join(q->space);
   q->split = 0;
+
   con_log(CON_GREY, "  process %d: its core whole again (%u us)", q->proc, (mx_count() - t0) / (MX_EE_HZ / 1000000));
   kproc_side_split(q->side_rec, 0);
   ptab_split(q->proc, 0);
@@ -907,6 +909,7 @@ int exec_front_switch(int proc, char *path, int keep) {
   vm_kept += q->space != 0;
   q->core_pin = core_pin, q->core_pin_bytes = core_pin_bytes;
   q->proc = end_proc_front();
+  q->service = ptab_is_service(q->proc); /* as exec_park's (a service that gave the front) */
   ptab_state(q->proc, keep ? MX_PROC_BESIDE : MX_PROC_WAITING);
   q->asid = mx__asid, q->core_off = mx__core_off, q->core_end = core_end;
   q->core_phys = core_phys, q->frames_hi = frames_hi, q->core_slots = core_slots;

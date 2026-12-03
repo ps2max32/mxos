@@ -585,13 +585,25 @@ int kproc_shell(void) {
    only one beside comes here. */
 /* Kernel version 61 (mx OS plan step 9, part 3c1): while the front is free
    it claims it (as a program that opens the screen when no one has it); a
-   service does not (it never draws). */
+   service does not (it never draws). Version 63 (part 3c3): without a
+   manager also from an ancestor in front (a spawned game from its shell, as
+   a job takes its shell's terminal); with one it waits until given. */
+static int manager(void);
+static int front_ancestor(int me) {
+  int front = exec_running() ? end_proc_front() : 0;
+  for (int p = ptab_parent(me), n = 0; front > 0 && p > 0 && n < 16; p = ptab_parent(p), n++)
+    if (p == front)
+      return 1;
+  return 0;
+}
 void kproc_front_wait(void) {
   int me = ksched_active() ? ksched_thread_proc(mx_bios_get_thread_id()) : 0;
   if (me <= 0 || me == exec_service_proc())
     return;
   while (me != end_proc_front() && (end_proc_front() > 0 || exec_proc_parked(me))) {
     if (!exec_running() && kproc_front_claim() == 0)
+      return;
+    if (!manager() && front_ancestor(me) && front_request(me, 0, 0, 1, 0) == 0)
       return;
     mx_sleep_us(20000);
   }
@@ -904,6 +916,10 @@ static int launch(int argc, const char *args, u32 args_len, const char *swap, in
   if (beside < 2 && mx_bios_get_thread_id() != cmd_thread_id()) {
     int child = launch(argc, args, args_len, swap, 2, dir);
     int st = -1;
+    /* version 63: started beside as every spawn, then given the front (a
+       start that waits for its end is a run in front, as system()) */
+    if (child > 0)
+      kproc_front_give(child);
     if (child > 0 && kproc_wait(child, &st, 0) != 1)
       st = -1;
     /* back in front, as these calls promise, when the front is free */
@@ -971,6 +987,11 @@ static int launch(int argc, const char *args, u32 args_len, const char *swap, in
     exec_swap(launch_swap[0] ? launch_swap : 0);
     exec_park_wait_set();
     exec_parent(ksched_thread_proc(mx_bios_get_thread_id()));
+    /* kernel version 63 (mx OS plan step 9, part 3c3): a spawn never gives
+       the front: the program runs beside from its main (as proc_spawn_bg's)
+       and claims the front when it opens the screen (front_wait) */
+    if (beside == 2)
+      exec_bg(1);
     cmd_launch(argc, launch_args, launch_len);
     if (beside == 2) {
       /* spawn: back once it runs, with its process; -1 if it did not start
@@ -978,7 +999,16 @@ static int launch(int argc, const char *args, u32 args_len, const char *swap, in
       int child;
       while (!(child = exec_park_child()) && !exec_park_done())
         mx_bios_sleep_thread();
+      exec_bg(0);
       exec_park_wait_clear(); /* its end wakes only whoever waits for it */
+      /* version 63: back once the front is this one's again (the program
+         gives it back before its main, kproc_main), so that a give or a
+         start right after this one finds it in front */
+      int me = ksched_thread_proc(mx_bios_get_thread_id());
+      for (int w = 0; w < 5000 && child && !exec_park_done() && ptab_alive(child) &&
+                      !(exec_running() && end_proc_front() == me);
+           w++)
+        mx_sleep_us(1000);
       return child && !exec_park_done() ? child : -1;
     }
     while (!exec_park_done()) {
