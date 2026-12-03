@@ -73,8 +73,14 @@ void home_crtc_seen(const struct mx_crtc *c) {
    state live again) gets its video mode and display back (the shell set
    its own meanwhile, or the game's was on while the shell came) */
 void home_video_again(void) {
-  if (!crtc_known)
+  /* kernel version 63: one without a picture of its own yet (given the
+     front before it opened the screen) has the display off until it sets
+     its own (gs_display), as a start had it since version 41: not the
+     other's last picture */
+  if (!crtc_known || !prog_mask) {
+    MX_R64(MX_GS_PMODE) = MX_SET(GS_PMODE_CRTMD, 1);
     return;
+  }
   struct mx_crtc c = mode_crtc;
   kvideo_crtc_set(&c);
   int was = mx_di();

@@ -29,6 +29,7 @@ extern const u8 con_font[95][5];
 /* Set up the GS and the screen (640 x 448 NTSC, 640 x 512 PAL, interlaced).
    Thread code. */
 void con_init(void);
+void con_hide(void);
 /* Text at (col, row) in colour 0xBBGGRR; the rest of the row is not
    touched. */
 void con_text(u32 col, u32 row, u32 rgb, const char *s);

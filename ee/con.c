@@ -186,6 +186,11 @@ static void clear_row(u32 row) {
   mx_irq_restore(was);
 }
 
+/* the starter's picture stays on the TV (a start in the background, kernel
+   version 63): nothing of the console over it until it is drawn again
+   (con_init) */
+void con_hide(void) { on = 0; }
+
 void con_line(u32 row, u32 rgb, const char *fmt, ...) {
   char buf[CON_COLS + 1];
   va_list ap;

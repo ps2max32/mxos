@@ -1333,6 +1333,10 @@ int exec_elf(int argc, const char *args, u32 args_len) {
      before its main (the starter's picture stays) */
   if (parent > 0 && !bg && parent != exec_service_proc())
     MX_R64(MX_GS_PMODE) = MX_SET(GS_PMODE_CRTMD, 1);
+  /* in the background (every spawn since kernel version 63) the starter's
+     picture stays: the console's lines not over it */
+  if (bg && parent > 0)
+    con_hide();
   static char dir[MX_FIO_CWD_MAX];
   memcpy(dir, next_dir, sizeof dir);
   next_dir[0] = 0;
