@@ -474,18 +474,28 @@ static int front_tid[FRONT_WAITERS];       /* the callers waiting */
 int front_pending(void) { return front_want; }
 /* kernel version 61: proc in front while the front is free (none in front:
    the one in front ended or gave it up), as at the end of its child */
+/* version 63: a spawn's caller asleep until its front is back (launch) */
+static volatile int front_back_tid;
+static void front_back_wake(void) {
+  int t = front_back_tid;
+  if (t > 0)
+    mx_bios_wakeup_thread(t);
+}
 static int front_from_free(int id) {
   if (exec_running() || ending || launch_argc || exec_park_top(id) < 0)
     return -1;
   memcpy(last_path, parked_top(), sizeof last_path);
   exec_unpark(0, 0);
+  front_back_wake();
   return 0;
 }
 void front_now(void) {
   int id = front_want;
   int r = !exec_running() ? front_from_free(id) : front_free ? -1 : exec_front_switch(id, last_path, front_keep);
-  if (r == 0)
+  if (r == 0) {
     status_state(exec_in_shell() ? ST_MENU : ST_RUNNING, last_path);
+    front_back_wake();
+  }
   /* a kill of a paused one: in front now, it ends as by mx_proc_kill (the
      caller, paused by the switch, is in front again after its end) */
   if (r == 0 && front_kill)
@@ -600,7 +610,7 @@ void kproc_front_wait(void) {
   int me = ksched_active() ? ksched_thread_proc(mx_bios_get_thread_id()) : 0;
   if (me <= 0 || me == exec_service_proc())
     return;
-  while (me != end_proc_front() && (end_proc_front() > 0 || exec_proc_parked(me))) {
+  while (!(exec_running() && me == end_proc_front()) && (end_proc_front() > 0 || exec_proc_parked(me))) {
     if (!exec_running() && kproc_front_claim() == 0)
       return;
     if (!manager() && front_ancestor(me) && front_request(me, 0, 0, 1, 0) == 0)
@@ -905,10 +915,18 @@ static int launch(int argc, const char *args, u32 args_len, const char *swap, in
          w++)
       mx_sleep_us(1000);
     /* kernel version 61: with the front free, one beside claims it first */
-    if (me > 0 && me != end_proc_front() && !exec_running())
-      kproc_front_claim();
-    if (me > 0 && (me != end_proc_front() || !exec_running()))
+    /* kernel version 64: the front free whoever it was last (end_proc_front
+       keeps the one that gave it up: a service without a shell to end,
+       its start refused) */
+    int claimed = 0;
+    if (me > 0 && !exec_running())
+      claimed = kproc_front_claim() == 0 ? 1 : -1;
+    if (me > 0 && (me != end_proc_front() || !exec_running())) {
+      /* the reason in the log (shown while the front is free) */
+      con_log(CON_RED, "a start by process %d refused: not in front (in front %d%s; claim %d; ending %d)", me,
+              end_proc_front(), exec_running() ? "" : ", the front free", claimed, (int)ending);
       return -1;
+    }
   }
   /* kernel version 61: a start that waits for the program's end (mxlink_launch,
      mxlink_launch_beside) is a spawn and a wait: the caller goes on beside,
@@ -940,17 +958,23 @@ static int launch(int argc, const char *args, u32 args_len, const char *swap, in
   u32 n0 = 0;
   while (n0 < args_len && args[n0])
     n0++;
-  if (n0 >= args_len || caller_path(args, launch_args, sizeof launch_args) < 0)
+  if (n0 >= args_len || caller_path(args, launch_args, sizeof launch_args) < 0) {
+    con_log(CON_RED, "a start refused: its path (%u of %u bytes) in the caller's directory", n0, args_len);
     return -1;
+  }
   u32 p0 = (u32)strlen(launch_args) + 1;
-  if (p0 + args_len - n0 - 1 > sizeof launch_args)
+  if (p0 + args_len - n0 - 1 > sizeof launch_args) {
+    con_log(CON_RED, "a start refused: its arguments too long (%u bytes)", args_len);
     return -1;
+  }
   memcpy(launch_args + p0, args + n0 + 1, args_len - n0 - 1);
   args_len = p0 + args_len - n0 - 1;
   launch_len = args_len;
   if (dir) {
-    if (caller_path(dir, launch_dir, sizeof launch_dir - 1) < 0)
+    if (caller_path(dir, launch_dir, sizeof launch_dir - 1) < 0) {
+      con_log(CON_RED, "a start refused: its directory %s", dir);
       return -1;
+    }
     u32 d = (u32)strlen(launch_dir);
     if (d && launch_dir[d - 1] != '/' && launch_dir[d - 1] != ':')
       launch_dir[d] = '/', launch_dir[d + 1] = 0;
@@ -1003,12 +1027,15 @@ static int launch(int argc, const char *args, u32 args_len, const char *swap, in
       exec_park_wait_clear(); /* its end wakes only whoever waits for it */
       /* version 63: back once the front is this one's again (the program
          gives it back before its main, kproc_main), so that a give or a
-         start right after this one finds it in front */
+         start right after this one finds it in front. Asleep until the
+         command thread has made that switch (front_back_wake): a thread that
+         woke every millisecond while its process was switched in and out
+         left the scheduler a thread without a context (k46_spawnloop) */
       int me = ksched_thread_proc(mx_bios_get_thread_id());
-      for (int w = 0; w < 5000 && child && !exec_park_done() && ptab_alive(child) &&
-                      !(exec_running() && end_proc_front() == me);
-           w++)
-        mx_sleep_us(1000);
+      front_back_tid = mx_bios_get_thread_id();
+      while (child && !exec_park_done() && ptab_alive(child) && !(exec_running() && end_proc_front() == me))
+        mx_bios_sleep_thread();
+      front_back_tid = 0;
       return child && !exec_park_done() ? child : -1;
     }
     while (!exec_park_done()) {
@@ -1068,6 +1095,7 @@ int kproc_spawn_bg(const char *dir, int argc, const char *args, u32 args_len, co
    it. */
 static int front_mgr;
 static int manager(void) { return front_mgr > 0 && ptab_alive(front_mgr) ? front_mgr : 0; }
+int kproc_manager(void) { return manager(); }
 static int caller_proc(void) { return ksched_thread_proc(mx_bios_get_thread_id()); }
 int kproc_front_manager(void) {
   int me = caller_proc(), m = manager();
@@ -2045,10 +2073,9 @@ static void emu_main(void) {
     launch_argc = 0, launch_cleanup = 0;
     exec_dir(launch_dir);
   }
-  if (!words) {
-    mx_printf("mxkernel: no host:mxload.txt\n");
-    stopped();
-  }
+  /* with a service, none is fine (below, once the settings say): the front
+     free after it, as a PS2 without a shell (the host link's test-stop
+     starts the next) */
 #ifdef SWAP_IOP_TEST
   /* the test build of the swap file on the IOP: mxswap.irx beside the program */
   if (!returned)
@@ -2073,6 +2100,10 @@ static void emu_main(void) {
       mx_printf("mxkernel: system folder %s not there\n", v);
   }
   kswap_boot();
+  if (!words && !service_there()) {
+    mx_printf("mxkernel: no host:mxload.txt\n");
+    stopped();
+  }
   /* started by the command thread, as on the PS2: the end without a
      restart, and programs that start others (launch, launch_beside) */
   if (cmd_init() < 0) {

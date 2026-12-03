@@ -75,13 +75,19 @@ static struct kth *thread(int id) {
 /* the order of t: its priority, a process not in front's after all of the
    front's and the kernel's (with the front free: after the kernel's), the
    idle thread after all */
+/* the service's process (kernel version 64): its threads rank as the
+   front's. It sleeps but for the host's packets, which must be answered
+   while a program in front never waits (the shell's menu drawing 1080i by
+   strips: the host link beside it never ran, ps2client got no answer) */
+static u8 service_proc;
+void ksched_service(int proc) { service_proc = proc > 0 && proc < 256 ? (u8)proc : 0; }
 static u32 rank(const struct kth *t) {
   if (id_of((struct kth *)t) == idle_id)
     return 0x200u | t->prio;
   /* with the front free (kernel version 61) no process is the front: the
      last one there ended, and a number of it must not rank first */
   int front = exec_running() ? end_proc_front() : 0;
-  return (t->proc && t->proc != front ? 0x100u : 0) | t->prio;
+  return (t->proc && t->proc != front && t->proc != service_proc ? 0x100u : 0) | t->prio;
 }
 
 static int runnable(struct kth *t) {
@@ -602,6 +608,10 @@ int ksched_hold_self_unless(volatile int *done) {
 
 /* a process's threads not run (hold), or run again; interrupts as they are */
 void ksched_proc_hold(int proc, int hold) {
+  /* never the kernel's threads (process 0: the idle thread and the command
+     thread among them: held, none could run) */
+  if (proc <= 0)
+    return;
   int was = mx_di();
   for (int i = 1; i <= NTHREADS; i++)
     if (th[i].state != T_FREE && th[i].proc == proc && &th[i] != cur())

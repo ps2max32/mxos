@@ -567,13 +567,17 @@ static int calls_of(int proc) {
 }
 /* a process's threads held (ksched_proc_hold), but never while one of them
    has the VM's lock: core_join takes it, and would wait for ever (that
-   thread, in a fault of its own, runs on once it is let go) */
+   thread, in a fault of its own, runs on once it is let go). Nor while one
+   has the file server's (kernel version 63: a thread beside held in the
+   middle of its mx_printf, and the command thread's next log line, or
+   another program's page from its file, waited for ever; k46_spawnloop) */
 int mx__vm_lock_holder(void);
+int mx__fio_owner(void);
 static void proc_hold(int proc) {
   for (;;) {
     ksched_proc_hold(proc, 1);
-    int o = mx__vm_lock_holder();
-    if (!o || ksched_thread_proc(o) != proc)
+    int o = mx__vm_lock_holder(), f = mx__fio_owner();
+    if ((!o || ksched_thread_proc(o) != proc) && (f <= 0 || ksched_thread_proc(f) != proc))
       return;
     ksched_proc_hold(proc, 0);
     mx_sleep_us(1000);

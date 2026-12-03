@@ -410,6 +410,7 @@ void exec_bg(int bg);
 int kproc_spawn_bg(const char *dir, int argc, const char *args, u32 args_len, const char *swap);
 void kproc_main(void);
 int kproc_front_manager(void);
+int kproc_manager(void);
 int kproc_front_take(int id);
 int kproc_front_claim(void);
 int kproc_front_release(void);

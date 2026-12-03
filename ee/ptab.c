@@ -227,10 +227,12 @@ int ptab_is_service(int proc) {
   struct ptab *e = find(proc);
   return e && e->service;
 }
+void ksched_service(int proc);
 void ptab_service(int proc) {
   struct ptab *e = find(proc);
   if (e)
     e->service = 1;
+  ksched_service(proc);
 }
 /* kernel version 26: the process the kernel started as its shell */
 void ptab_shell(int proc) {

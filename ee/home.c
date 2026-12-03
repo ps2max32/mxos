@@ -319,6 +319,29 @@ static u32 menu_buttons(void) {
 
 int home_run(u32 page, u32 pages) {
   wanted = 0;
+  /* kernel version 64 (mx OS plan step 9, part 3c3): with a manager the
+     home button is its event (MX_EVENT_HOME, the one in front's process);
+     the manager takes the front (mx_front_take) and gives it back, or ends
+     this one. This thread waits here meanwhile, at its frame boundary (its
+     picture for the shell kept, home.c of maxsdk): until the front is taken
+     (at most GIVE_UP: a manager that does not take it leaves it here), then
+     until it is in front again. */
+  {
+    int m = kproc_manager(), me = end_proc_front();
+    if (m > 0 && me > 0 && m != me && exec_running()) {
+      struct mx_event e = {MX_EVENT_HOME, (u32)me, 0, 0};
+      kmsg_post(m, &e, sizeof e);
+      u32 t0 = mx_count();
+      while (exec_running() && end_proc_front() == me && mx_count() - t0 < GIVE_UP)
+        mx_sleep_us(20000);
+      if (exec_running() && end_proc_front() == me)
+        return 0; /* not taken: the program goes on */
+      while (!(exec_running() && end_proc_front() == me))
+        mx_sleep_us(20000);
+      hold_back = 1; /* back in front: the home button may still be held */
+      return 0;
+    }
+  }
   /* step 4d: the shell waits for this program or runs beside it (it
      started it, or brought it in front): the shell in front instead of the
      menu, told by an event (MX_EVENT_HOME, kernel version 25); this program paused at its frame
