@@ -1294,12 +1294,16 @@ static int card_ready(void) {
 #ifdef MXOS_BUNDLE
   return 1;
 #endif
+  u32 timeouts = mx__sif_timeouts;
   for (int i = 0; i < 20; i++) {
     int fd = module_open(0);
     if (fd >= 0) {
       mx_fio_close(fd);
       return 1;
     }
+    /* an IOP that did not answer (the limit of read_modules): not 20 times */
+    if (mx__sif_timeouts != timeouts)
+      return 0;
     mx_delay_us(100000);
   }
   return 0;
