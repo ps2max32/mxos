@@ -224,6 +224,12 @@ void con_log(u32 rgb, const char *fmt, ...) {
      program has taken over (its SIF receive buffer): only without one */
   if (!exec_running())
     mx_printf("mxkernel: %s\n", buf);
+  else { /* the kernel's log alone (no SIF): read after a reset (klog's ring is kept) */
+    void klog_write(const char *s, u32 n);
+    char line[CON_COLS + 12];
+    int n = mx_snprintf(line, sizeof line, "mxkernel: %s\n", buf);
+    klog_write(line, (u32)n);
+  }
   u32 nlog = con_rows - LOG0;
   if (log_n == nlog) {
     for (u32 i = 1; i < nlog; i++) {

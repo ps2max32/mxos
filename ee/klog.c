@@ -19,10 +19,15 @@
 #include "ksched.h"
 #include "mxlink.h"
 
-#define LOG_BYTES 8192 /* a power of two */
+#define LOG_BYTES 32768 /* a power of two; kept over a restart: what came before a hang must outlast the restart's own lines */
 
-static u8 ring[LOG_BYTES];
-static u32 head, tail; /* the next write's position, the oldest record's */
+/* kept over the kernel's own restart (a host's reset while a program hung):
+   what happened before it can be read after it; made empty at the first
+   start only */
+#define KEPT __attribute__((section(".kept")))
+#define LOG_MAGIC 0x4b4c4f47u
+static u8 ring[LOG_BYTES] KEPT;
+static u32 head KEPT, tail KEPT, magic KEPT; /* the next write's position, the oldest record's */
 static int wait_sema = -1;
 static volatile int waiting; /* readers waiting for the next write */
 
@@ -33,7 +38,8 @@ struct sema_param {
 
 /* after ksched_init, in a kernel thread: its semaphore is the kernel's */
 void klog_init(void) {
-  head = tail = 0;
+  if (magic != LOG_MAGIC || head - tail > LOG_BYTES)
+    head = tail = 0, magic = LOG_MAGIC;
   struct sema_param p = {0, 64, 0, 0, 0, 0};
   wait_sema = mx_bios_create_sema(&p);
 }

@@ -349,7 +349,9 @@ int home_run(u32 page, u32 pages) {
   int sh = exec_shell_parked();
   int me = end_proc_front();
   if (sh > 0 && me > 0 && sh != me) {
-    if (kproc_front_home(sh, me) == 0) {
+    int fr = kproc_front_home(sh, me);
+    con_log(CON_GREY, "home: process %d, the shell %d in front: %d", me, sh, fr);
+    if (fr == 0) {
       hold_back = 1; /* back in front: the home button may still be held */
       return 0;
     }
@@ -369,6 +371,7 @@ int home_run(u32 page, u32 pages) {
     }
     vbl_sema = sema;
   }
+  con_log(CON_GREY, "home: the kernel's menu (process %d, shell %d, GS page %x, %u pages)", me, sh, page, pages);
   sel = I_RESUME;
   if (draw(page) < 0) {
     quit_now = 1;

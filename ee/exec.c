@@ -891,13 +891,19 @@ int exec_front_switch(int proc, char *path, int keep) {
   for (int i = 0; i < npark; i++)
     if (parks[i]->proc == proc)
       j = i;
-  if (j < 0 || !user_tid || !core_moved || !on_libmxk || !end_tables_known() || !vm_boot)
+  if (j < 0 || !user_tid || !core_moved || !on_libmxk || !end_tables_known() || !vm_boot) {
+    con_log(CON_GREY, "front switch to %d refused: parked %d, thread %d, core moved %d, libmxk %d, tables %d, VM %d",
+            proc, j, user_tid, core_moved, on_libmxk, end_tables_known(), vm_boot);
     return -1;
+  }
   /* the one in front waits */
   struct park_slot *q = rec_new();
-  if (!q)
+  if (!q) {
+    con_log(CON_GREY, "front switch to %d refused: no park record", proc);
     return -1;
+  }
   if (end_park(mx_bios_get_thread_id(), keep, q->end_rec) < 0) {
+    con_log(CON_GREY, "front switch to %d refused: the one in front not parked", proc);
     rec_free(q->blk);
     return -1;
   }

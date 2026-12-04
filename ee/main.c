@@ -416,6 +416,7 @@ void exec_started(const char *path) {
 /* step 4c: a process beside the one in front that ended (its mx_exit or a
    crash in one of its threads): the command thread takes it away alone */
 static volatile int side_ending;
+static void front_back_wake(void);
 static void after_program(void);
 static char *parked_top(void);
 int side_end_pending(void) { return side_ending; }
@@ -441,6 +442,7 @@ void side_end_now(void) {
           proc, service > 0 ? " (the service)" : "", status);
   end_told(proc, status);
   ptab_wait_wake(proc);
+  front_back_wake(); /* a spawn's starter that waits: the child is gone (as program_ended's) */
   side_ending = 0;
   /* kernel version 61: the front free and none beside goes on (the host's
      program ended beside after its child): the end of the run */
@@ -497,6 +499,9 @@ static int front_from_free(int id) {
 void front_now(void) {
   int id = front_want;
   int r = !exec_running() ? front_from_free(id) : front_free ? -1 : exec_front_switch(id, last_path, front_keep);
+  if (r != 0)
+    con_log(CON_GREY, "front to %d (home from %d, kill %d): %d (running %d, free %d)", id, front_home, front_kill, r,
+            exec_running(), front_free);
   if (r == 0) {
     status_state(exec_in_shell() ? ST_MENU : ST_RUNNING, last_path);
     front_back_wake();
@@ -743,6 +748,16 @@ void hang_note(const char *line) {
 /* the threads as they are, at the host's reset while a program runs */
 void hang_threads(void) {
   char line[112];
+  /* the front: who is there, a switch asked or under way, who waits for it */
+  mx_snprintf(line, sizeof line, "front: proc %d (running %d) shell parked %d manager %d; asked %d (seq %u done %u) waiters",
+              end_proc_front(), exec_running(), exec_shell_parked(), kproc_manager(), front_want, front_seq,
+              front_done);
+  for (int i = 0; i < FRONT_WAITERS; i++)
+    if (front_tid[i]) {
+      u32 n = (u32)strlen(line);
+      mx_snprintf(line + n, sizeof line - n, " %d", front_tid[i]);
+    }
+  hang_note(line);
   for (int i = 1; i < 64; i++)
     if (ksched_describe(i, line, sizeof line))
       hang_note(line);
@@ -2458,6 +2473,11 @@ void program_ended(void) {
   exec_front_ended(ended, (int)last_status);
   end_told(ended, (int)last_status);
   ptab_wait_wake(ended);
+  /* a spawn's starter asleep until its front is back (launch): it looks
+     again, as the child is gone. With a manager the front stays free after
+     the end, no switch wakes it: the shell (the manager) that started a
+     game's setup= converter slept on until something else switched */
+  front_back_wake();
   /* without a manager its starter, when it is still there, has the front
      again (as a shell has the terminal after its job): a shell that sets up
      its graphics again (its interrupts are the front's) before its next
