@@ -1441,6 +1441,7 @@ static int read_modules(void) {
      left it so: the restart hung here with SIF1 busy for good): each call
      of this try waits at most a second */
   u32 timeouts = mx__sif_timeouts;
+  mx__sif_wait_tid = mx_bios_get_thread_id();
   mx__sif_wait_limit = MX_EE_HZ;
   int kept = mx_sif_init() >= 0 && card_ready();
   int ok = kept && read_all() == 0;
@@ -1597,6 +1598,8 @@ void pads_close(void) {
 /* iop_cleanup with the limit: 0, or -1 when the IOP did not answer */
 static int iop_cleanup_checked(void) {
   timeouts_before = mx__sif_timeouts;
+  /* this thread's calls only: a program beside goes on with its own */
+  mx__sif_wait_tid = mx_bios_get_thread_id();
   mx__sif_wait_limit = MX_EE_HZ;
   iop_cleanup();
   mx__sif_wait_limit = 0;
