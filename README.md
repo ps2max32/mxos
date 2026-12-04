@@ -77,7 +77,9 @@ What it adds to ps2link:
   after its first start (maxsdk's `docs/kernel.md`); `make KBIOS_GONE=1` is a
   test build that also fills the BIOS's memory with breaks.
 - `ps2client status` says what it is doing (state, program, programs
-  returned, last exit status) and which PS2 it is on: its model
+  returned, last exit status; the state `free` while the front is free and
+  programs run beside, as after the end of a child that was in front: ready
+  for a program, but not the end of a run) and which PS2 it is on: its model
   (`SCPH-70004`) and `rom0:ROMVER`, each `unknown` if the PS2 does not say.
   The model is the name stored in the PS2, read from its CD/DVD controller;
   older controllers (below version 0x10500) are not asked, as with ps2sdk's

@@ -41,7 +41,10 @@ void con_log(u32 rgb, const char *fmt, ...) __attribute__((format(printf, 2, 3))
 
 /* ---- the status screen (main.c) ---------------------------------------- */
 
-enum { ST_BOOT, ST_READY, ST_RUNNING, ST_MENU };
+/* the status's states (ps2client status): ST_FREE, the
+   front free while programs run beside, ready for a program but not the run's
+   end */
+enum { ST_BOOT, ST_READY, ST_RUNNING, ST_MENU, ST_FREE };
 void status_state(int state, const char *what);
 int status_get(void);
 

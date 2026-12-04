@@ -189,12 +189,17 @@ void status_state(int st, const char *what) {
     iop_status_send(2);
   else if (st == ST_MENU)
     iop_status_send(3);
+  else if (st == ST_FREE)
+    iop_status_send(4);
   switch (st) {
   case ST_BOOT:
     con_line(ROW_STATE, CON_YELLOW, "State:  starting - %s", what);
     break;
   case ST_READY:
     con_line(ROW_STATE, CON_GREEN, "State:  ready");
+    break;
+  case ST_FREE:
+    con_line(ROW_STATE, CON_GREEN, "State:  ready, programs beside");
     break;
   case ST_RUNNING:
     con_line(ROW_STATE, CON_CYAN, "State:  running %s", what);
@@ -1159,7 +1164,7 @@ void free_now(void) {
     return;
   con_init();
   screen();
-  status_state(ST_READY, 0);
+  status_state(exec_beside_others() ? ST_FREE : ST_READY, 0);
   mx_debug_flush();
   mx_debug_sinks(MX_SINK_SIO | MX_SINK_TTY); /* none in front: the kernel's log to the host again */
   if (service_up) {
@@ -2467,7 +2472,7 @@ void program_ended(void) {
   if (exec_beside_others()) {
     con_log(last_status ? CON_RED : CON_GREEN, "%s returned, exit status %d; the front is free", last_path,
             (int)last_status);
-    status_state(ST_READY, 0);
+    status_state(ST_FREE, 0); /* not the run's end: they run on */
     mx_debug_flush();
     mx_debug_sinks(MX_SINK_SIO | MX_SINK_TTY); /* a libmxk program's */
     return;
