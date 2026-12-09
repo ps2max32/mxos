@@ -20,6 +20,9 @@
 #include <mx/string.h>
 #include <mx/bios.h>
 #include <mx/timer.h>
+#ifdef KWATCH
+#include <mx/hw/regs.h>
+#endif
 
 #include <mxio.h>
 
@@ -139,7 +142,24 @@ static u32 nknown;
 static volatile struct mxio_devs *devs(void) { return MX_UNCACHED(&area.d); }
 
 static u32 vblanks;
+#ifdef KWATCH
+/* make KWATCH=1: the command thread woken (dev_wake) and not come for 5 s:
+   blue, and the watchdog thread (main.c) shows the threads; green when it
+   has. Only blue: no thread runs. */
+void kwatch_fire(void);
+static u32 wake_vb, fired;
+#endif
 static void dev_vblank(void) {
+#ifdef KWATCH
+  if (dev_wake && !fired && ++wake_vb > 300) {
+    fired = 1;
+    MX_R64(MX_GS_PMODE) = (1u << 7) | (1u << 5) | (1u << 2);
+    MX_R64(MX_GS_BGCOLOR) = 0xff0000; /* blue */
+    kwatch_fire();
+  }
+  if (!dev_wake)
+    wake_vb = 0;
+#endif
   kperf_vblank(); /* Count to 64 bits */
   u32 now = mx_count();
   ticks += now - tick_last;

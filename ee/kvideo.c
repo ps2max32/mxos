@@ -116,7 +116,9 @@ void kvideo_init(void) {
      addresses below are not its: nothing read, the BIOS's SetGsCrt. Such a
      ROM is a later one (an earlier kernel's vectors are not known to
      kirq.c), so it has GetGsDxDyOffset */
-  mx__crtc_set = kvideo_crtc_set;
+  /* the kernel's own screen (con.c) as a program's: the timing only when
+     it changes (kernel version 65) */
+  mx__crtc_set = kvideo_video_set_prog;
   if (probed)
     return;
   probed = 1;
@@ -261,7 +263,52 @@ void kvideo_board_offset(int code, int *dx, int *dy) {
   *dy = ok ? dxdy[i][1] : 0;
 }
 
+/* the timing on the TV now (kernel version 65): what kvideo_crtc_set wrote
+   last, with the RGB setting it was written with; not known after the
+   kernel's start */
+static int crtc_write(const struct mx_crtc *c);
+static struct mx_crtc tv;
+static int tv_known, tv_rgb;
+
+/* kernel version 65, a program's video mode (its kernel call video_set,
+   prog 1) or the one in front's again at a switch (home_video_again): the
+   same timing as the TV has is not written again, so the picture goes on
+   without a break (a write resets the PLL and the encoder: the TV syncs
+   again). Another one: the display off (the program turns it on with its
+   first picture, home.c), for a program's own also a GS reset, which libmxk
+   leaves to the kernel since version 65, then the timing. */
+int kvideo_video_set(const struct mx_crtc *c, int prog) {
+  struct mx_crtc a = tv, b = *c;
+  a.ffmd = b.ffmd = 0;
+  if (tv_known && tv_rgb == vconf.rgb && !__builtin_memcmp(&a, &b, sizeof a)) {
+    /* only FIELD or FRAME (SMODE2.FFMD) may differ: that register alone */
+    if (tv.ffmd != c->ffmd) {
+      struct mx_crtc_regs r;
+      if (!mx_crtc_regs(c, &r))
+        MX_R64(MX_GS_SMODE2) = r.smode2;
+      tv.ffmd = c->ffmd;
+    }
+    /* what the program left of the GS's events (a SIGNAL holds its drawing) */
+    if (prog)
+      MX_R64(MX_GS_CSR) = MX_BIT(GS_CSR_SIGNAL) | MX_BIT(GS_CSR_FINISH);
+    home_crtc_seen(c);
+    return 0;
+  }
+  MX_R64(MX_GS_PMODE) = MX_SET(GS_PMODE_CRTMD, 1);
+  if (prog)
+    MX_R64(MX_GS_CSR) = MX_BIT(GS_CSR_RESET);
+  return kvideo_crtc_set(c);
+}
+int kvideo_video_set_prog(const struct mx_crtc *c) { return kvideo_video_set(c, 1); }
+
 int kvideo_crtc_set(const struct mx_crtc *c) {
+  int r = crtc_write(c);
+  tv = *c;
+  tv_known = r == 0, tv_rgb = vconf.rgb;
+  return r;
+}
+
+static int crtc_write(const struct mx_crtc *c) {
   struct mx_crtc_regs r;
   home_crtc_seen(c); /* the process's, set again at a switch (step 4d) */
   if (!known) {
@@ -373,7 +420,7 @@ void kvideo_now(void) {
     }
     /* the console again in the new mode when it is what the TV shows */
     mx_snprintf(look, sizeof look, "%s %u %u", cur, vconf.full, vconf.wide);
-    if (strcmp(look, shown) && shown[0] && !exec_running())
+    if (strcmp(look, shown) && shown[0] && !exec_running() && con_shown())
       screen_again();
   }
   if (trial_until && kseconds() >= trial_until) {

@@ -9,16 +9,20 @@
 
    Priorities as the BIOS's: lower is first; the ready thread of the lowest
    number runs, in turn among equals. The idle thread (below all) spins
-   when nothing is ready. Since kernel version 57 (mx OS plan step 9, part
-   3a) a thread of a process not in front comes after every thread of the
-   one in front and of the kernel, whatever its number (as Linux's
-   SCHED_IDLE against real time): it runs when they all wait. */
+   when nothing is ready. Since kernel version 66 (mx OS plan step 11) the
+   number alone orders all threads, of every process: each program chooses
+   its threads' numbers by design (<mx/thread.h>'s bands). From version 57
+   to 65 a thread of a process not in front came after every thread of the
+   front's; a shell's thread beside a game that never waits never ran. The
+   kernel keeps one right: 0-15 are its own, 16-31 the service's and the
+   shell's (prio_allowed). */
 
 #include <mx/bios.h>
 #include <mx/debug.h>
 #include <mx/cpu.h>
 #include <mx/hw/formats.h>
 #include <mx/string.h>
+#include <mx/thread.h>
 
 #include "ksched.h"
 #include "mxlink.h"
@@ -72,22 +76,20 @@ static struct kth *thread(int id) {
   return id >= 1 && id <= NTHREADS && th[id].state != T_FREE ? &th[id] : 0;
 }
 
-/* the order of t: its priority, a process not in front's after all of the
-   front's and the kernel's (with the front free: after the kernel's), the
-   idle thread after all */
-/* the service's process (kernel version 64): its threads rank as the
-   front's. It sleeps but for the host's packets, which must be answered
-   while a program in front never waits (the shell's menu drawing 1080i by
-   strips: the host link beside it never ran, ps2client got no answer) */
-static u8 service_proc;
-void ksched_service(int proc) { service_proc = proc > 0 && proc < 256 ? (u8)proc : 0; }
+/* the order of t: its priority; the idle thread after all */
 static u32 rank(const struct kth *t) {
-  if (id_of((struct kth *)t) == idle_id)
-    return 0x200u | t->prio;
-  /* with the front free (kernel version 61) no process is the front: the
-     last one there ended, and a number of it must not rank first */
-  int front = exec_running() ? end_proc_front() : 0;
-  return (t->proc && t->proc != front && t->proc != service_proc ? 0x100u : 0) | t->prio;
+  return (id_of((struct kth *)t) == idle_id ? 0x100u : 0) | t->prio;
+}
+
+/* the one right (kernel version 66, as Linux's RLIMIT_RTPRIO): 0-15 the
+   kernel's threads (process 0), 16-31 also the service's and the shell's
+   (short handlers that sleep nearly always), 32-127 every program's */
+static int prio_allowed(int proc, int prio) {
+  if (proc == 0)
+    return prio >= 0 && prio <= IDLE_PRIO;
+  if (prio < MX_PRIO_HANDLER || prio > MX_PRIO_LAST)
+    return 0;
+  return prio >= MX_PRIO_RT || ptab_is_service(proc) || ptab_is_shell(proc);
 }
 
 static int runnable(struct kth *t) {
@@ -164,6 +166,10 @@ static void thread_exit_stub(void);
 static int k_create_thread(void *param) {
   const struct thread_param *p = param;
   int was = mx_di();
+  if (!prio_allowed(cur()->proc, p->initial_priority)) {
+    mx_irq_restore(was);
+    return -1;
+  }
   for (int i = 1; i <= NTHREADS; i++)
     if (th[i].state == T_FREE) {
       struct kth *t = &th[i];
@@ -274,7 +280,7 @@ static int k_resume_thread(int id) {
 static int k_change_thread_priority(int id, int prio) {
   int was = mx_di();
   struct kth *t = id ? thread(id) : cur();
-  if (!t) {
+  if (!t || !prio_allowed(t->proc, prio)) {
     mx_irq_restore(was);
     return -1;
   }

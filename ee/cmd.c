@@ -21,6 +21,7 @@
 #include <mx/msg.h>
 #include <mx/sif.h>
 #include <mx/string.h>
+#include <mx/thread.h>
 
 #include "mxlink.h"
 
@@ -230,10 +231,15 @@ static int host_post(const u8 *p, u32 cmd) {
   return n <= MX_MSG_MAX ? kmsg_host_post(p, n) : -1;
 }
 
+static volatile int side_argc, side_done, side_result, side_tid, side_busy, side_front;
+static const char *side_args;
+static u32 side_len;
+static void side_now(void);
+
 static void cmd_thread(void *arg) {
   (void)arg;
   for (;;) {
-    while (!pkt_new && !launch_argc && !end_pending() && !side_end_pending() && !front_pending() &&
+    while (!pkt_new && !launch_argc && !side_argc && !end_pending() && !side_end_pending() && !front_pending() &&
            !dev_pending() && !free_pending())
       mx_bios_sleep_thread();
     if (dev_pending()) {
@@ -254,6 +260,10 @@ static void cmd_thread(void *arg) {
     }
     if (end_pending()) {
       program_ended();
+      continue;
+    }
+    if (side_argc) {
+      side_now();
       continue;
     }
     if (launch_argc) {
@@ -321,6 +331,31 @@ static void cmd_thread(void *arg) {
 
 static u8 cmd_stack[16 * 1024] __attribute__((aligned(16)));
 
+/* kernel version 67: a start beside (exec_elf_side) for a program's thread,
+   which sleeps until the command thread has made it: the process, or -1.
+   One at a time. */
+int cmd_launch_side(int argc, const char *args, u32 args_len, int front_first) {
+  while (side_busy)
+    mx_sleep_us(1000);
+  side_busy = 1;
+  side_args = args, side_len = args_len, side_done = 0, side_front = front_first;
+  side_tid = mx_bios_get_thread_id();
+  side_argc = argc;
+  mx_bios_wakeup_thread(cmd_tid);
+  while (!side_done)
+    mx_bios_sleep_thread();
+  int r = side_result;
+  side_busy = 0;
+  return r;
+}
+static void side_now(void) {
+  int argc = side_argc;
+  side_argc = 0;
+  side_result = exec_elf_side(argc, side_args, side_len, side_front);
+  side_done = 1;
+  mx_bios_wakeup_thread(side_tid);
+}
+
 void cmd_launch(int argc, const char *args, u32 args_len) {
   launch_args = args;
   launch_len = args_len;
@@ -337,7 +372,7 @@ void cmd_iwake(void) {
 void cmd_wake(void) { mx_bios_wakeup_thread(cmd_tid); }
 
 int cmd_init(void) {
-  /* ps2link's command thread: above the programs (64) */
+  /* ps2link's command thread: in the kernel's band (0-15, <mx/thread.h>) */
   extern char _gp[];
   struct {
     int status;
@@ -346,7 +381,7 @@ int cmd_init(void) {
     void *gp;
     int initial_priority, current_priority;
     u32 attr, option;
-  } tp = {0, (void *)cmd_thread, cmd_stack, sizeof cmd_stack, _gp, 20, 0, 0, 0};
+  } tp = {0, (void *)cmd_thread, cmd_stack, sizeof cmd_stack, _gp, 8, 0, 0, 0};
   cmd_tid = mx_bios_create_thread(&tp);
   if (cmd_tid < 0 || mx_bios_start_thread(cmd_tid, 0) < 0)
     return -1;

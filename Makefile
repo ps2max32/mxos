@@ -11,8 +11,9 @@
 #                   with mxlink's app (MXLINK.ELF), SERVICES.CFG and the
 #                   folder's icon for the card browser (icon/)
 #   make emu        build/apps/mxos-emu/mxkernel.elf:
-#                   the kernel for PCSX2: libmxk programs need one, and it has
-#                   no network there; it starts what host:mxload.txt says
+#                   the kernel for PCSX2: libmxk programs need one; the network
+#                   when host:mxsock.irx is there (the runner's PCSX2_NET=sockets);
+#                   it starts what host:mxload.txt says
 
 # the default goal, before maxsdk.mk's rules
 all:
@@ -50,12 +51,14 @@ CFLAGS += $(if $(SHOT),-DMXLINK_SHOT)
 CFLAGS += $(if $(READY_END),-DMXLINK_READY_END)
 # KTRACE=1: the start's steps as screen colours (ee/main.c)
 CFLAGS += $(if $(KTRACE),-DKTRACE)
+# KWATCH=1 (a test build): a watchdog for a command thread that stops; its threads on the TV (ee/dev.c, main.c)
+CFLAGS += $(if $(KWATCH),-DKWATCH)
 CFLAGS += $(if $(IRQPROF),-DIRQPROF)
 # SWAP_IOP_TEST=1 (make emu): the swap file through host:mxswap.irx
 CFLAGS += $(if $(SWAP_IOP_TEST),-DSWAP_IOP_TEST)
 # maxsdk's protocols with its IOP modules (mxpad.h)
 CFLAGS += -I$(PS2MAX)/libs/maxsdk/common/include
-# EMU=1 (make emu): the kernel for PCSX2, without network, IOP
+# EMU=1 (make emu): the kernel for PCSX2, without its own IOP
 # modules or commands: it starts the program in host:mxload.txt
 CFLAGS += $(if $(EMU),-DMXLINK_EMU)
 # make MODULE_DIR=mc0:/MXOS/NEW/: the IOP modules (and the shell) from there,
@@ -66,7 +69,7 @@ CFLAGS += $(if $(MODULE_DIR),-DMODULE_DIR='"$(MODULE_DIR)"')
 # breaks, for maxsdk's tests/ps2/k62_bios.c
 CFLAGS += $(if $(KBIOS_GONE),-DKBIOS_GONE=$(KBIOS_GONE))
 
-SRCS = main.c cmd.c exec.c con.c font.c tlb.c pad.c home.c end.c notrace.c kirq.c ksched.c kproc.c kmsg.c klog.c kvideo.c \
+SRCS = main.c cmd.c exec.c con.c font.c tlb.c pad.c home.c kosd.c end.c notrace.c kirq.c ksched.c kproc.c kmsg.c klog.c kvideo.c \
        ptab.c dev.c swap.c settings.c time.c net.c kpic.c kperf.c
 # the IOP modules, in $(OUT)/MXOS: files of the memory card (mc0:/MXOS)
 MODULES = poweroff mxdev9 mxeth mxnet mxfast ioptrap sio2man mxmc mcserv padman libsd mxsnd \

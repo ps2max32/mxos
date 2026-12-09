@@ -344,6 +344,22 @@ static u32 asid_new(void) {
   }
   return last_asid;
 }
+/* kernel version 67: the record of the caller's process when it is beside
+   (a process started beside calls program, irq_tables and mx_vm_init from
+   its own start there), 0 for the front's and the kernel's threads */
+static struct park_slot *side_self(void) {
+  int me = ksched_active() ? ksched_thread_proc(mx_bios_get_thread_id()) : 0;
+  if (me <= 0 || me == end_proc_front())
+    return 0;
+  for (int i = 0; i < npark; i++)
+    if (parks[i]->proc == me && parks[i]->beside)
+      return parks[i];
+  return 0;
+}
+struct parked *exec_side_end_rec(void) {
+  struct park_slot *q = side_self();
+  return q ? q->end_rec : 0;
+}
 /* the one the program in front was started by (parks[0] when none waits) */
 #define park (*(npark ? parks[npark - 1] : &park_none))
 /* the last one back in front (exec_unpark), for its waiting thread */
@@ -358,29 +374,71 @@ static int park_done, park_status;
    pinned (core_place). Its end gives both back (kvm_front_gone). */
 static struct vm_space *front_space; /* the program in front's, while vm_kept */
 int exec_vm_kept(void) { return VM_KEPT; }
-/* the space live when none beside runs (kproc.c's switch_to); with the front
-   free (kernel version 61) the kernel's: a space beside left live there was
-   never freed at its end (mx__vm_space_free keeps the live one), one a run */
-struct vm_space *exec_front_space(void) { return front_space ? front_space : !user_tid ? boot_space : 0; }
-/* the space of the top one that waits; not one beside, whose space is live
-   only under its own ASID (kproc.c's switch_to) */
-static struct vm_space *parked_space(void) {
-  for (int i = npark - 1; i >= 0; i--)
-    if (parks[i]->space && !parks[i]->beside)
-      return parks[i]->space;
-  return 0;
+/* Kernel version 67: the address space a thread of proc runs in (kproc.c, at
+   every switch of threads, interrupts off): its process's, whether it is in
+   front or beside; the kernel's (proc 0) and one without a space of its own
+   the kernel's. 0 (the VM not the kernel's): as it is. What is in front
+   does not choose a space any more (until 66 the front's and the kernel's
+   threads ran in front_space, and each change of the front had a moment in
+   which a thread ran in a space that was not its process's: one freed while
+   live, one beside's under the front's ASID; k97_prio on the PS2). */
+struct vm_space *mx__vm_space_by_id(u32 id);
+struct vm_space *exec_space_of(int proc) {
+  if (!vm_boot)
+    return 0;
+  u32 id = proc > 0 ? ptab_space_id(proc) : 0;
+  struct vm_space *s = id ? mx__vm_space_by_id(id) : 0;
+  return s ? s : boot_space;
+}
+/* proc's own space, 0: none (the kernel's is not its) */
+static struct vm_space *own_space(int proc) {
+  u32 id = proc > 0 ? ptab_space_id(proc) : 0;
+  return id ? mx__vm_space_by_id(id) : 0;
+}
+/* a process's space s goes: no process has it from here (ptab first: a
+   switch back to one of its threads looks there, and finds the kernel's),
+   not live, then freed */
+u32 mx__vm_space_id(const struct vm_space *s);
+static void kvm_space_drop(struct vm_space *s) {
+  /* one already gone (two ways to its end): not again */
+  if (!s || mx__vm_space_by_id(mx__vm_space_id(s)) != s)
+    return;
+  int was = mx_di();
+  ptab_space_gone(mx__vm_space_id(s));
+  if (mx__vm_space_now() == s)
+    mx__vm_space_switch(boot_space);
+  mx_irq_restore(was);
+  mx__vm_space_free(s);
+}
+/* the kernel is done with process proc (main.c, before ptab_wait_wake): a
+   space the process table still gives it was left behind by its end (a path
+   that took its record before its start-up made it: mxlink's execee gives
+   the front at once). Freed here, and said: each such path is a bug. */
+void exec_proc_done(int proc) {
+  struct vm_space *s = own_space(proc);
+  if (!s)
+    return;
+  con_log(CON_RED, "process %d: its address space was left at its end (freed now)", proc);
+  int was = mx_di();
+  if (front_space == s)
+    front_space = 0;
+  for (int i = 0; i < npark; i++)
+    if (parks[i]->space == s)
+      parks[i]->space = 0, vm_kept--;
+  mx_irq_restore(was);
+  kvm_space_drop(s);
 }
 /* the program in front is gone (its mx_exit, a crash, a kill): its space and
    core back to the VM, the one below current */
 static void kvm_front_gone(void) {
-  struct vm_space *s = parked_space();
-  if (!s)
-    s = boot_space; /* the kernel's (4e) */
-  if (front_space && s) {
-    mx__vm_space_switch(s);
-    mx__vm_space_free(front_space);
-  }
+  /* kernel version 67: its space no process's before it goes (until 66 the
+     switch back from a thread beside during mx__vm_space_free's wait for
+     the VM's lock made it live again: freed while live, and the next pages
+     placed went to a space that was gone; k97_prio on the PS2) */
+  struct vm_space *gone = front_space;
   front_space = 0;
+  if (VM_KEPT)
+    kvm_space_drop(gone);
   if (core_pin)
     mx__vm_frames_give(core_pin, core_pin_bytes);
   core_pin = 0, core_pin_bytes = 0;
@@ -390,7 +448,11 @@ static void core_split(struct park_slot *q);
 static int kvm_init(const struct mx_vm_config *c) {
   if (!VM_KEPT)
     return mx_vm_init(c);
-  if (front_space)
+  /* kernel version 67: a process started beside makes its space there (the
+     front's stays live for the front) */
+  int me = ksched_thread_proc(mx_bios_get_thread_id());
+  struct park_slot *self = side_self();
+  if (self ? self->space || !vm_boot : front_space != 0)
     return -1; /* on already */
   /* 4e: only MXOS's swap file (swap.c attaches it when its device is
      there); the one the program names is not used */
@@ -402,17 +464,40 @@ static int kvm_init(const struct mx_vm_config *c) {
   if (!s)
     return -1;
   mx__vm_space_limit(s, c->frames); /* its frames: at most what it asks for */
-  mx__vm_space_switch(s);
+  /* still beside? Its starter may have given it the front meanwhile
+     (mxlink's execee gives it at once, mx_front_give after mx_proc_spawn):
+     exec_front_switch then took its record with no space in it, and the
+     space went into a record that was freed, front_space stayed 0, and the
+     space was never freed at its end (the PS2's table of spaces full after
+     four host runs). Its threads' from here (ptab: kproc.c), with
+     interrupts off: as the front's or as the side's, never between. */
+  int was = mx_di();
+  int beside = 0;
+  for (int i = 0; self && i < npark; i++)
+    beside |= parks[i] == self && self->proc == me && self->beside;
+  ptab_space(me, mx__vm_space_id(s));
+  if (beside) {
+    self->space = s;
+    vm_kept++;
+    mx_irq_restore(was);
+    kproc_side_space(self->side_rec, s);
+    return 0;
+  }
+  if (front_space) { /* front now, and its space made meanwhile: cannot be */
+    ptab_space(me, mx__vm_space_id(front_space));
+    mx_irq_restore(was);
+    mx__vm_space_free(s);
+    return -1;
+  }
+  mx__vm_space_switch(s); /* live at once */
   front_space = s;
+  core_vm = 1; /* given the front before this (core_vm from its record's space: 0) */
+  mx_irq_restore(was);
   for (int i = 0; i < npark; i++) /* those below it: their fast parts pages now */
     if (parks[i]->split_due) {
       parks[i]->split_due = 0;
       core_split(parks[i]);
     }
-  {
-    u32 mx__vm_space_id(const struct vm_space *s);
-    ptab_space(ksched_thread_proc(mx_bios_get_thread_id()), mx__vm_space_id(s));
-  }
   /* its swap file, if the VM has none yet (the one that turned it on) */
   if (!vm_boot && mx__vm_swap_open(c->swap) < 0) {
     kvm_front_gone();
@@ -727,7 +812,10 @@ int exec_park(int beside) {
   pad_watch_quiet();
   q->pad_closes = pads_closed();
   /* its VM stays: not saved or set back with the rest (end.c) */
-  q->space = core_vm && mx_vm_active() ? mx__vm_space_now() : 0;
+  /* its own from the process table (kernel version 67): not the live one (the
+     kernel's in the command thread), nor only when core_vm (0 for one given the
+     front before its start-up made its space: its space left at its end) */
+  q->space = mx_vm_active() ? own_space(end_proc_front()) : 0;
   vm_kept += q->space != 0;
   front_space = 0;
   q->core_pin = core_pin, q->core_pin_bytes = core_pin_bytes;
@@ -798,8 +886,10 @@ void exec_unpark(int status, int end) {
   largs = park.largs;
   /* its address space in front again */
   if (park.space) {
+    int was = mx_di();
     mx__vm_space_switch(park.space);
     front_space = park.space;
+    mx_irq_restore(was);
     vm_kept--;
     if (!VM_KEPT)
       front_space = 0; /* the VM is its alone again */
@@ -870,7 +960,7 @@ int exec_side_ended(int proc) {
   mx_irq_restore(was);
   rec_free(q->blk);
   if (space) {
-    mx__vm_space_free(space);
+    kvm_space_drop(space); /* not its threads' from here (held, but ksched_pick still looks) */
     vm_kept--;
   }
   if (pin)
@@ -896,15 +986,39 @@ int exec_front_switch(int proc, char *path, int keep) {
             proc, j, user_tid, core_moved, on_libmxk, end_tables_known(), vm_boot);
     return -1;
   }
-  /* the one in front waits */
-  struct park_slot *q = rec_new();
-  if (!q) {
-    con_log(CON_GREY, "front switch to %d refused: no park record", proc);
+  /* both held for the whole switch (kernel version 66: the threads of all
+     processes ordered by their priority alone): the one coming, beside,
+     before its record leaves the list (a thread of it woken meanwhile ran
+     in the front's half-made space: side_of found it no longer), and the
+     one going when it goes on beside (its other threads would run while
+     its state is saved and its side made). Never while one of their threads
+     has the VM's or the file server's lock (proc_hold). */
+  int going = end_proc_front(), in_held = parks[j]->beside, out_held = keep && going > 0;
+  if (in_held)
+    proc_hold(proc);
+  if (out_held)
+    proc_hold(going);
+  /* one beside that ended meanwhile (its thread in mxlink_return, its end
+     beside not yet done: side_end_now) does not come in front: its end
+     goes on as one beside */
+  if (!ptab_alive(proc) || side_end_pending() == proc) {
+    if (in_held)
+      ksched_proc_hold(proc, 0);
+    if (out_held)
+      ksched_proc_hold(going, 0);
+    con_log(CON_GREY, "front switch to %d refused: it ends", proc);
     return -1;
   }
-  if (end_park(mx_bios_get_thread_id(), keep, q->end_rec) < 0) {
-    con_log(CON_GREY, "front switch to %d refused: the one in front not parked", proc);
-    rec_free(q->blk);
+  /* the one in front waits */
+  struct park_slot *q = rec_new();
+  if (!q || end_park(mx_bios_get_thread_id(), keep, q->end_rec) < 0) {
+    con_log(CON_GREY, "front switch to %d refused: %s", proc, q ? "the one in front not parked" : "no park record");
+    if (q)
+      rec_free(q->blk);
+    if (in_held)
+      ksched_proc_hold(proc, 0);
+    if (out_held)
+      ksched_proc_hold(going, 0);
     return -1;
   }
   struct park_slot *t = parks[j];
@@ -915,7 +1029,10 @@ int exec_front_switch(int proc, char *path, int keep) {
   mx_irq_restore(was);
   q->tid = user_tid, q->shell = shell, q->beside = keep;
   q->pad_closes = pads_closed();
-  q->space = core_vm && mx_vm_active() ? mx__vm_space_now() : 0;
+  /* its own from the process table (kernel version 67): not the live one (the
+     kernel's in the command thread), nor only when core_vm (0 for one given the
+     front before its start-up made its space: its space left at its end) */
+  q->space = mx_vm_active() ? own_space(end_proc_front()) : 0;
   vm_kept += q->space != 0;
   q->core_pin = core_pin, q->core_pin_bytes = core_pin_bytes;
   q->proc = end_proc_front();
@@ -936,11 +1053,9 @@ int exec_front_switch(int proc, char *path, int keep) {
   }
   memcpy(q->path, path, sizeof q->path);
   q->on = 1;
-  /* proc in front: as exec_unpark, without the end of a child */
-  /* beside: its threads held while its core is made whole again (as in
-     exec_unpark) and until it is in front */
-  if (t->beside)
-    proc_hold(proc);
+  /* proc in front: as exec_unpark, without the end of a child; beside, its
+     threads held (above) while its core is made whole again and until it
+     is in front */
   core_join(t); /* before its record and state are read */
   if (t->beside)
     kproc_side_front(t->side_rec);
@@ -966,8 +1081,10 @@ int exec_front_switch(int proc, char *path, int keep) {
   largs = t->largs;
   front_space = 0;
   if (t->space) {
+    int was = mx_di();
     mx__vm_space_switch(t->space);
     front_space = t->space;
+    mx_irq_restore(was);
     vm_kept--;
   }
   core_pin = t->core_pin, core_pin_bytes = t->core_pin_bytes;
@@ -981,10 +1098,11 @@ int exec_front_switch(int proc, char *path, int keep) {
     end_unpark(t->end_rec);
   ptab_state(proc, MX_PROC_FRONT);
   memcpy(path, t->path, sizeof t->path);
-  int held = t->beside;
   rec_free(t->blk);
-  if (held)
+  if (in_held)
     ksched_proc_hold(proc, 0);
+  if (out_held)
+    ksched_proc_hold(going, 0);
   core_split(q); /* the paused one's entries and space are another's now: its fast part pages */
   return 0;
 }
@@ -1047,8 +1165,9 @@ static int fail(int fd, const char *path, const char *what) {
 }
 
 /* argv from ps2link's packet: argc strings one after the other */
-static void set_args(int argc, const char *args, u32 len) {
-  struct mx_args *a = &largs.args;
+static void set_args_in(struct mx_args *a, int argc, const char *args, u32 len);
+static void set_args(int argc, const char *args, u32 len) { set_args_in(&largs.args, argc, args, len); }
+static void set_args_in(struct mx_args *a, int argc, const char *args, u32 len) {
   if (len > sizeof a->payload)
     len = sizeof a->payload;
   memcpy(a->payload, args, len);
@@ -1101,7 +1220,8 @@ const char *const *exec_note(void) { return program_note; }
    program of version 3 has its own). */
 void mx__vm_handlers_again(void);
 static void exception_setup(const char **note) {
-  program_note = note;
+  if (!side_self()) /* the front's crash report: not one beside's (version 67) */
+    program_note = note;
   mx_exception_init();
   /* a program beside has VM (phase 3a): its handlers in front again */
   if (VM_KEPT)
@@ -1110,6 +1230,14 @@ static void exception_setup(const char **note) {
 }
 
 static void kernel_program(void *heap_lo, void *heap_hi, void *vm_lo, void *vm_hi) {
+  /* kernel version 67: started beside, its core heap to its core's end
+     (its own state is live in its thread) */
+  struct park_slot *self = side_self();
+  if (self) {
+    mx__heap_range(heap_lo, (void *)(uintptr_t)self->core_end);
+    mx__vm_image_range(vm_lo, vm_hi);
+    return;
+  }
   on_libmxk = 1;
   /* the swap file's size (plan 3c), before the program's mx_vm_init */
   u32 swap_bytes = 0;
@@ -1256,6 +1384,13 @@ static const struct mxk_services kernel = {
     .timer_epc = mx_timer_epc,
     .phys_read = kmem_read,
     .phys_write = kmem_write,
+    .video_set = kvideo_video_set_prog,
+    .osd_load = kosd_load,
+    .osd_frame = kosd_frame,
+    .osd_ready = kosd_ready,
+    .osd_loaded = kosd_loaded,
+    .osd_view = kosd_view,
+    .osd_screen = kosd_screen,
 };
 
 /* Another kernel in place of this one (mx OS plan 2h-2; before, a new kernel
@@ -1592,4 +1727,215 @@ int exec_elf(int argc, const char *args, u32 args_len) {
     return fail(-1, path, "cannot start its thread");
   }
   return 0;
+}
+
+/* Kernel version 67 (mx OS plan step 11): a program started beside the one
+   in front, never in front for its start (mx_proc_spawn, mx_proc_spawn_bg).
+   Before, it was started in front as every program and gave the front back
+   before its main: its starter was parked meanwhile, its interrupt handlers
+   out (a shell's beam racing strips stopped for the load, about 200 ms from
+   USB, and its picture flickered). Here, in the command thread with the
+   front's space and state live and untouched: its core frames of the VM's
+   pool, written through their window; its state as linked, in its record;
+   its record on top of the list, a side from its start (kproc.c); then its
+   thread. Its start calls program, irq_tables and mx_vm_init beside
+   (side_self). The process's number, or -1. */
+static int side_fail(int fd, const char *path, const char *what, void *pin, u32 pin_bytes) {
+  if (pin)
+    mx__vm_frames_give(pin, pin_bytes);
+  if (fd >= 0)
+    mx_fio_close(fd);
+  con_log(CON_RED, "%s: %s", path, what);
+  return -1;
+}
+int exec_elf_side(int argc, const char *args, u32 args_len, int front_first) {
+  int parent = next_parent;
+  next_parent = 0, next_bg = 0, next_shell = 0, next_service = 0;
+  static char dir[MX_FIO_CWD_MAX];
+  memcpy(dir, next_dir, sizeof dir);
+  next_dir[0] = 0;
+  const char *swap = next_swap;
+  next_swap = 0;
+  (void)swap; /* 4e: MXOS's swap file only */
+  static struct mx_args a;
+  set_args_in(&a, argc < 1 ? 1 : argc, args, args_len);
+  const char *path = a.argv[0];
+  con_log(CON_WHITE, "exec %s beside", path);
+  if (!vm_boot || npark == MAX_PARK)
+    return side_fail(-1, path, "no room beside", 0, 0);
+
+  static struct ehdr eh;
+  static struct phdr ph[MAX_PHDRS];
+  int fd = mx_fio_open(path, MX_FIO_RDONLY);
+  if (fd < 0)
+    return side_fail(-1, path, "cannot open", 0, 0);
+  if (!ptab_room())
+    return side_fail(fd, path, "no room in the process table", 0, 0);
+  if (mx_fio_read(fd, &eh, sizeof eh) != sizeof eh || eh.ident[0] != 0x7f || eh.ident[1] != 'E' ||
+      eh.ident[2] != 'L' || eh.ident[3] != 'F' || eh.machine != 8)
+    return side_fail(fd, path, "not a MIPS ELF", 0, 0);
+  if (eh.phentsize != sizeof(struct phdr) || eh.phnum == 0 || eh.phnum > MAX_PHDRS)
+    return side_fail(fd, path, "unexpected program headers", 0, 0);
+  u32 phbytes = eh.phnum * sizeof(struct phdr);
+  if (mx_fio_lseek(fd, (s32)eh.phoff, MX_FIO_SEEK_SET) != (int)eh.phoff ||
+      mx_fio_read(fd, ph, phbytes) != (int)phbytes)
+    return side_fail(fd, path, "cannot read the program headers", 0, 0);
+  u32 heap = 0, version = 0, fast = 0;
+  u32 *core_off_at = mxk_note(fd, ph, eh.phnum, &heap, &version, &fast);
+  if (version < 10 || !core_off_at)
+    return side_fail(fd, path, "not an MXOS program (libmxk)", 0, 0);
+  int vm = 0;
+  u32 end = LOW, text_lo = ~0u, text_hi = 0;
+  for (u32 i = 0; i < eh.phnum; i++) {
+    const struct phdr *p = &ph[i];
+    if (p->type != PT_LOAD || p->memsz == 0)
+      continue;
+    if (p->flags & PF_X) {
+      text_lo = p->vaddr < text_lo ? p->vaddr : text_lo;
+      text_hi = p->vaddr + p->memsz > text_hi ? p->vaddr + p->memsz : text_hi;
+    }
+    if (p->vaddr >= MX_VM_BASE && p->vaddr < MX_VM_LIMIT) {
+      vm++;
+      continue;
+    }
+    if (p->filesz > p->memsz || p->vaddr < LOW || p->vaddr + p->memsz > MX_CORE_HI ||
+        p->vaddr + p->memsz < p->vaddr)
+      return side_fail(fd, path, "a segment is not in the core", 0, 0);
+    if (p->vaddr + p->memsz > end)
+      end = p->vaddr + p->memsz;
+  }
+  if (!vm && !heap)
+    return side_fail(fd, path, "takes all memory (no VM and no MX_CORE_HEAP)", 0, 0);
+  if ((u32)(uintptr_t)core_off_at < LOW || (u32)(uintptr_t)core_off_at + 4 > end)
+    return side_fail(fd, path, "its core offset is not in its core", 0, 0);
+  /* its core: frames of the VM's pool, the TLB entries' alignment (as
+     core_place, without mapping it: a side's core is refilled from its
+     record, kproc.c's mx__core_pa) */
+  u32 align = MIB, va_end = tlb_core_plan(end + (vm ? CORE_HEAP : heap) - LOW, &align);
+  if (va_end > MX_CORE_HI)
+    return side_fail(fd, path, "no memory for its core", 0, 0);
+  u32 run = va_end - LOW;
+  u8 *pin = mx__vm_frames_take_aligned(run, align);
+  if (!pin)
+    return side_fail(fd, path, "no memory for its core", 0, 0);
+  {
+    void mx__vm_frames_owner(void *p, u32 bytes, u32 space);
+    mx__vm_frames_owner(pin, run, 0); /* the kernel's: given back at its end */
+  }
+  u32 phys = (u32)(uintptr_t)pin - MX_PHYS_WIN, bytes = 0;
+  for (u32 i = 0; i < eh.phnum; i++) {
+    const struct phdr *p = &ph[i];
+    if (p->type != PT_LOAD || p->memsz == 0 || (p->vaddr >= MX_VM_BASE && p->vaddr < MX_VM_LIMIT))
+      continue;
+    u8 *d = pin + (p->vaddr - LOW);
+    if (p->filesz && (mx_fio_lseek(fd, (s32)p->offset, MX_FIO_SEEK_SET) != (int)p->offset ||
+                      mx_fio_read(fd, d, p->filesz) != (int)p->filesz))
+      return side_fail(fd, path, "cannot read a segment", pin, run);
+    memset(d + p->filesz, 0, p->memsz - p->filesz);
+    bytes += p->memsz;
+  }
+  mx_fio_close(fd);
+  *(u32 *)(pin + ((u32)(uintptr_t)core_off_at - LOW)) = phys - LOW;
+  if (fast < LOW || fast > va_end || (fast & (MX_VM_PAGE - 1)))
+    fast = va_end;
+  /* its code through its own addresses: out of the data cache, not stale
+     in the instruction cache */
+  mx_dcache_flush_all();
+  mx_icache_invalidate_all();
+
+  struct park_slot *q = rec_new();
+  if (!q)
+    return side_fail(-1, path, "no park record", pin, run);
+  int proc = ksched_proc_new();
+  if (!dir[0])
+    mx__fio_dir_of(path, dir);
+  ptab_start(proc, parent > 0 ? parent : exec_service_proc(), path, dir);
+  ptab_state(proc, MX_PROC_BESIDE);
+  if (front_first)
+    ptab_bg(proc, 2); /* a run in front: its main waits for the front (kproc_main) */
+  ptab_core(proc, phys, phys + (fast - LOW), phys + (va_end - LOW));
+  ptab_build_id(proc, note_build_id);
+  q->proc = proc, q->beside = 1, q->tid = 0, q->shell = 0, q->service = 0;
+  q->pad_closes = pads_closed();
+  q->asid = asid_new(); /* none of the front's or the list's */
+  q->core_off = phys - LOW, q->core_end = va_end, q->core_phys = phys, q->frames_hi = phys;
+  q->core_slots = 0, q->core_fast = fast, q->split = 0, q->split_due = 0;
+  q->core_pin = pin, q->core_pin_bytes = run;
+  q->space = 0;
+  q->waiter = 0, q->child = 0;
+  {
+    u32 l = (u32)strlen(path);
+    if (l >= sizeof q->path)
+      l = sizeof q->path - 1;
+    memcpy(q->path, path, l);
+    q->path[l] = 0;
+  }
+  end_state_initial(q->state, text_lo, text_hi);
+  end_side_new(q->end_rec, proc);
+  /* its arguments and its main thread's first stack (until its start sets
+     the one it was linked with; the front's user_stack may be in use): a
+     place of its own while it lives, not its record, which goes when it
+     is given the front, maybe before its start has read them (k97 on the
+     PS2 jumped to the next record's state) */
+  static struct {
+    int proc;
+    struct mx_loader_args l;
+    u8 stack[2048] __attribute__((aligned(16)));
+  } start[8];
+  u32 k = 0;
+  while (k < 8 && start[k].proc > 0 && ptab_alive(start[k].proc))
+    k++;
+  if (k == 8) {
+    ptab_end(proc, -1);
+    rec_free(q->blk);
+    return side_fail(-1, path, "no start block", pin, run);
+  }
+  start[k].proc = proc;
+  struct mx_loader_args *l = &start[k].l;
+  memset(l, 0, sizeof *l);
+  l->args = a;
+  for (int i = 0; i < a.argc; i++) /* into its own copy */
+    l->args.argv[i] = l->args.payload + (a.argv[i] - a.payload);
+  l->pid = vm ? MX_LOADER_MAGIC : (u32)(uintptr_t)&start[k].proc;
+  l->ret_magic = MX_LOADER_RET;
+  l->ret = mxlink_return;
+  l->launch_magic = MX_LOADER_LAUNCH;
+  l->launch = mxlink_launch;
+  u32 swap_bytes = 0;
+  l->swap = kswap_path(&swap_bytes);
+  l->kernel_magic = MX_KERNEL_MAGIC;
+  l->kernel = &kernel;
+  q->largs = *l;
+  q->on = 1;
+  struct thread_param tp = {0};
+  tp.func = (void *)(uintptr_t)eh.entry;
+  tp.stack = start[k].stack;
+  tp.stack_size = sizeof start[k].stack;
+  tp.initial_priority = USER_PRIO;
+  int tid = mx_bios_create_thread(&tp);
+  if (tid < 0) {
+    ptab_end(proc, -1);
+    rec_free(q->blk);
+    return side_fail(-1, path, "cannot create its thread", pin, run);
+  }
+  ksched_set_proc(tid, proc);
+  q->tid = tid;
+  /* a side from here: on top of the list, its record on (kproc.c) */
+  int was = mx_di();
+  kproc_side_new(q->side_rec, proc, q->state, q->asid, q->core_off, va_end);
+  parks[npark] = q;
+  npark++;
+  mx_irq_restore(was);
+  con_log(CON_GREY, "  its core at physical %08x-%08x, ASID %u: interrupt part %u KiB, fast part %u KiB",
+          phys, phys + run, q->asid, (fast - LOW) >> 10, (va_end - fast) >> 10);
+  con_log(CON_GREY, "  %u KiB loaded beside, process %d", bytes >> 10, proc);
+  kperf_exec(proc, q->asid, path); /* the host's profiler run (host:mxperf.txt) */
+  if (mx_bios_start_thread(tid, l) < 0) {
+    con_log(CON_RED, "%s: cannot start its thread", path);
+    mx_bios_delete_thread(tid);
+    exec_side_ended(proc); /* its record out, its core back */
+    ptab_end(proc, -1);
+    return -1;
+  }
+  return proc;
 }

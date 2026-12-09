@@ -127,6 +127,13 @@ void end_irq_tables(const struct mxk_irq_tables *t) {
       t->id_offset + 4 > t->slot_size || !program_range(t->intc, t->nintc * t->slot_size) ||
       !program_range(t->dmac, t->ndmac * t->slot_size))
     return;
+  /* kernel version 67: a process started beside tells its own record (it
+     is in front later: end_unpark_beside reads them there) */
+  struct parked *side = exec_side_end_rec();
+  if (side) {
+    side->tables = *t;
+    return;
+  }
   tables = *t;
   tables_known = 1;
 }
@@ -424,6 +431,14 @@ void end_unpark(const void *rec) {
     mx_bios_resume_thread(p->threads[i]);
 }
 
+/* Kernel version 67: the record of a process started beside (exec.c's
+   exec_elf_side): nothing of the front's, its tables once it tells them */
+void end_side_new(void *rec, int proc) {
+  struct parked *p = rec;
+  memset(p, 0, sizeof *p);
+  p->proc = proc;
+}
+
 /* A process beside that ended alone (step 4c), in the command thread: what
    it made, by its tag (its threads, semaphores, handlers, ports, timers; the
    file server's lock if one of its threads held it). Its files, sockets and
@@ -497,6 +512,27 @@ void end_state_load(const void *from) {
     c += n;
   }
 }
+/* Kernel version 67: the state of a process that has not run yet, as
+   linked (a process started beside: its copy, never the live one), with
+   its text's range for its crash reports */
+extern u32 mx__text_lo, mx__text_hi;
+void end_state_initial(void *to, u32 text_lo, u32 text_hi) {
+  u8 *c = to;
+  for (u32 i = 0; i < NPARTS; i++) {
+    char *lo = parts[i][0];
+    u32 n = (u32)(parts[i][1] - lo);
+    if (lo >= __prog_bss_start)
+      memset(c, 0, n);
+    else
+      memcpy(c, __data_copy + (lo - __data_start), n);
+    c += n;
+  }
+  /* mx__text_lo and mx__text_hi are __proc_bss's (resident.ld) */
+  u8 *b = (u8 *)to + PROC_D;
+  memcpy(b + ((char *)&mx__text_lo - __proc_bss_start), &text_lo, 4);
+  memcpy(b + ((char *)&mx__text_hi - __proc_bss_start), &text_hi, 4);
+}
+
 /* A process beside the one in front (kproc.c): its part of the state
    (__proc_*, the copy's first bytes) exchanged with the live one at a
    switch. */

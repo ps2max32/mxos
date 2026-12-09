@@ -99,6 +99,7 @@ static void keep_top(void) {
    another (the kernel's timer handler runs in the front's, and a process's
    timer callback, called by it, in that process's) */
 static struct side *handler_prev[4];
+static struct vm_space *handler_space[4]; /* the VM's space it left, 0: the same */
 static int handler_depth;
 static u32 front_asid, front_core_off;
 static struct kvu0 vu_front;
@@ -147,12 +148,18 @@ static void switch_to(struct side *to, int vu) {
     d->runs++;
   }
   loaded = to;
-  /* the VM's address space with it (vm.c: its TLB entries out, its fast
-     refill on the new one); a process without VM leaves the VM as it is */
-  struct vm_space *vsp = to ? to->space : exec_front_space();
-  if (vsp)
-    mx__vm_space_switch(vsp);
   switches++;
+}
+
+/* Kernel version 67: the VM's address space of a thread's process (vm.c: the
+   old one's TLB entries out, the fast refill on the new one), at every
+   switch of threads, whatever is in front: exec.c's exec_space_of (its
+   process's, the kernel's for the kernel's threads). The ASID and the state
+   above still go through the front's. */
+static void space_to(int proc) {
+  struct vm_space *s = exec_space_of(proc);
+  if (s)
+    mx__vm_space_switch(s);
 }
 
 /* maxsdk's vm.c, at a TLB refill (interrupts off): va's physical address
@@ -185,6 +192,7 @@ u32 kproc_side_runs(int proc) {
 void kproc_thread(int proc) {
   if (nsides)
     switch_to(side_of(proc), 1);
+  space_to(proc);
 }
 
 /* ksched_dispatch: a handler of proc runs in its process: a side's in the
@@ -200,22 +208,35 @@ int kproc_handler_enter(int proc) {
      memory and crashed it: mx OS plan step 4d) */
   if (proc > 0 && ptab_waiting(proc))
     return -1;
-  if (!nsides)
-    return 0;
-  struct side *want = side_of(proc);
+  struct side *want = nsides ? side_of(proc) : 0;
   /* a side's core has no entries of its own: nothing of it at interrupt
      level (a timer of it waits until it is in front again) */
   if (want)
     return -1;
-  if (want == loaded || handler_depth == (int)(sizeof handler_prev / sizeof handler_prev[0]))
+  /* a program's handler in its space (kernel version 67: the interrupted
+     thread may be another's, or the kernel's); the kernel's handlers (the
+     VM's vblank) in whichever is live */
+  struct vm_space *s = proc > 0 ? exec_space_of(proc) : 0, *was = mx__vm_space_now();
+  if (s == was)
+    s = 0;
+  if ((want == loaded && !s) || handler_depth == (int)(sizeof handler_prev / sizeof handler_prev[0]))
     return 0;
-  handler_prev[handler_depth++] = loaded;
-  switch_to(want, 0);
+  handler_prev[handler_depth] = loaded;
+  handler_space[handler_depth++] = s ? was : 0;
+  if (want != loaded)
+    switch_to(want, 0);
+  if (s)
+    mx__vm_space_switch(s);
   return 1;
 }
 void kproc_handler_leave(void) {
-  if (handler_depth)
-    switch_to(handler_prev[--handler_depth], 0);
+  if (!handler_depth)
+    return;
+  handler_depth--;
+  if (handler_prev[handler_depth] != loaded)
+    switch_to(handler_prev[handler_depth], 0);
+  if (handler_space[handler_depth])
+    mx__vm_space_switch(handler_space[handler_depth]);
 }
 
 /* exec_park, in the side's thread under its ASID (the front's space live),
@@ -244,6 +265,33 @@ void kproc_side_begin(void *rec, int proc, void *state, u32 core_end, struct vm_
   d->on = 1;
   nsides++;
   loaded = d;
+  mx_irq_restore(was);
+}
+
+/* Kernel version 67: a process started beside (exec.c's exec_elf_side, the
+   command thread, interrupts off; its record about to go on top of exec.c's
+   list): a side from its start, its state its copy's (as linked), nothing
+   of the front's live state touched */
+void kproc_side_new(void *rec, int proc, void *state, u32 asid, u32 core_off, u32 core_end) {
+  struct side *d = rec, *below = side_top();
+  memset(d, 0, sizeof *d);
+  u32 below_end = below ? below->keep_end : 0;
+  d->proc = proc;
+  d->asid = asid, d->core_off = core_off;
+  d->ps = state;
+  d->own_end = core_end;
+  d->keep_end = core_end > below_end ? core_end : below_end;
+  tlb_core_side(d->keep_end);
+  d->on = 1;
+  nsides++;
+}
+/* its VM's space, made by its own start (exec.c's kvm_init, in its thread:
+   its space live from here) */
+void kproc_side_space(void *rec, struct vm_space *space) {
+  struct side *d = rec;
+  int was = mx_di();
+  d->space = space;
+  mx__vm_space_switch(space); /* its thread's (exec.c set it in ptab first) */
   mx_irq_restore(was);
 }
 

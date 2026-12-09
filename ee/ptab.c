@@ -172,6 +172,25 @@ void ptab_space(int proc, u32 space) {
   if (e)
     e->space = space;
 }
+/* the space of that number gone: no process has it any more */
+void ptab_space_gone(u32 space) {
+  for (int i = 0; space && i < PTAB_N; i++)
+    if (tab[i].used && tab[i].space == space)
+      tab[i].space = 0;
+}
+/* for the log: "proc:space" of each process with a space, into buf */
+void ptab_spaces_text(char *buf, u32 size) {
+  u32 n = 0;
+  buf[0] = 0;
+  for (int i = 0; i < PTAB_N && n + 12 < size; i++)
+    if (tab[i].used && tab[i].space)
+      n += (u32)mx_snprintf(buf + n, size - n, " %d:%u%s", tab[i].proc, tab[i].space, tab[i].state ? "" : "(gone)");
+}
+/* its space's number (0: none), interrupts off (kproc.c's switch of threads) */
+u32 ptab_space_id(int proc) {
+  struct ptab *e = find(proc);
+  return e ? e->space : 0;
+}
 
 /* <mx/proc.h>'s mx_proc_memory (kernel version 37; fast: 38): the kernel
    first, then the processes as ptab_list. */
@@ -227,12 +246,14 @@ int ptab_is_service(int proc) {
   struct ptab *e = find(proc);
   return e && e->service;
 }
-void ksched_service(int proc);
 void ptab_service(int proc) {
   struct ptab *e = find(proc);
   if (e)
     e->service = 1;
-  ksched_service(proc);
+}
+int ptab_is_shell(int proc) {
+  struct ptab *e = find(proc);
+  return e && e->shell;
 }
 /* kernel version 26: the process the kernel started as its shell */
 void ptab_shell(int proc) {
@@ -270,7 +291,8 @@ void ptab_reap(int proc) {
     e->reaped = 1;
 }
 /* started in the background (kernel version 59): set at its start, taken
-   (read and cleared) before its main */
+   (read and cleared) before its main; 2 (kernel version 67): a run in front
+   (mx_loader_launch*, the host's runs), whose main waits for the front */
 void ptab_bg(int proc, int bg) {
   struct ptab *e = find(proc);
   if (e && e->state)
@@ -278,7 +300,7 @@ void ptab_bg(int proc, int bg) {
 }
 int ptab_bg_take(int proc) {
   struct ptab *e = find(proc);
-  int bg = e && e->state && e->bg;
+  int bg = e && e->state ? e->bg : 0;
   if (e)
     e->bg = 0;
   return bg;
@@ -373,7 +395,21 @@ int ptab_parent(int proc) {
 
 /* <mx/proc.h>'s list: the one in front first, then the others, the last
    started first */
+/* taken at once, with interrupts off (kernel version 66: the caller may run
+   while the command thread changes the front; between the two passes a
+   process that went from front to beside was in neither), then copied out
+   with them on (the caller's buffer may be VM that is not resident) */
+static int list_take(struct mx_proc_info *p, int max);
 int ptab_list(struct mx_proc_info *p, int max) {
+  struct mx_proc_info took[PTAB_N]; /* the caller's stack: core */
+  int was = mx_di();
+  int n = list_take(took, PTAB_N);
+  mx_irq_restore(was);
+  for (int i = 0; i < n && i < max && i < PTAB_N; i++)
+    p[i] = took[i];
+  return n;
+}
+static int list_take(struct mx_proc_info *p, int max) {
   int n = 0;
   for (int pass = 0; pass < 2; pass++) {
     u32 below = ~0u;

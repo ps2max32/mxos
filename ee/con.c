@@ -190,6 +190,9 @@ static void clear_row(u32 row) {
    version 63): nothing of the console over it until it is drawn again
    (con_init) */
 void con_hide(void) { on = 0; }
+/* the console is what the TV shows (kernel version 65: not while a program
+   has the screen, nor after its end while another will take it) */
+int con_shown(void) { return on; }
 
 void con_line(u32 row, u32 rgb, const char *fmt, ...) {
   char buf[CON_COLS + 1];

@@ -30,6 +30,7 @@ extern const u8 con_font[95][5];
    Thread code. */
 void con_init(void);
 void con_hide(void);
+int con_shown(void);
 /* Text at (col, row) in colour 0xBBGGRR; the rest of the row is not
    touched. */
 void con_text(u32 col, u32 row, u32 rgb, const char *s);
@@ -91,6 +92,24 @@ void home_gs_mode(const struct mx_video_mode *m);
 struct mx_crtc;
 void home_crtc_seen(const struct mx_crtc *c);
 void home_video_again(void);
+void home_display_off(void);
+void home_osd_again(void);
+/* kosd.c: the OS's picture on circuit 1 (kernel version 65, <mx/osd.h>) */
+struct mx_osd_k;
+struct mx_osd_up;
+struct mx_osd_view;
+struct mx_osd_screen;
+int kosd_load(const struct mx_osd_k *k);
+u32 kosd_loaded(void);
+int kosd_view(const struct mx_osd_view *v);
+int kosd_screen(struct mx_osd_screen *s);
+int home_mode(struct mx_video_mode *m);
+void kosd_proc_end(int proc);
+int kosd_frame(struct mx_osd_up *u);
+void kosd_ready(u32 seq);
+void kosd_front_changed(void);
+void kosd_picture(int proc);
+int kosd_regs(const struct mx_video_mode *m, u64 *dispfb1, u64 *display1, u64 *pmode);
 void home_hold(void);
 int kproc_shell(void);
 int kproc_init(void); /* the caller is INIT.ELF, running at the first start (main.c) */
@@ -103,9 +122,9 @@ int kpic_get(struct mx_picture *p);
 int kpic_read(void *buf, u32 bytes);
 u32 home_wanted(void);
 int home_run(u32 page, u32 pages);
-/* the buttons a program gets: the combination taken for the menu */
+/* the buttons a program gets: the home button held back from it */
 u32 home_filter(u32 buttons);
-/* the end of the program: its vblank function off */
+/* the end of the program */
 void home_unhook(void);
 
 /* ---- a program's end without the restart (end.c) ------------------------ */
@@ -136,6 +155,14 @@ void end_unpark_beside(const void *rec);
 struct vm_space;
 void kproc_side_begin(void *rec, int proc, void *state, u32 core_end, struct vm_space *space);
 void kproc_side_begin_cmd(void *rec, int proc, void *state, u32 core_end, struct vm_space *space);
+/* kernel version 67: a process started beside, never in front for it */
+void kproc_side_new(void *rec, int proc, void *state, u32 asid, u32 core_off, u32 core_end);
+void kproc_side_space(void *rec, struct vm_space *space);
+void end_side_new(void *rec, int proc);
+void end_state_initial(void *to, u32 text_lo, u32 text_hi);
+struct parked;
+struct parked *exec_side_end_rec(void);
+int exec_elf_side(int argc, const char *args, u32 args_len, int front_first);
 /* exec.c's list of records: the kproc.c part of the i-th (0: none) */
 void *exec_rec_side(int i);
 u32 kproc_rec_size(void);
@@ -238,7 +265,8 @@ void knet_now(void);
 int knet_status(struct mx_net_status *s);
 int knet_addr(u32 *ip, u32 *mask, u32 *gw, int *dhcp);
 void screen_net(void);
-struct vm_space *exec_front_space(void);
+struct vm_space *exec_space_of(int proc);
+void exec_proc_done(int proc);
 void kproc_side_end(void *rec);
 int kproc_side(void);
 u32 kproc_switches(void);
@@ -264,6 +292,7 @@ const char *status_program(void);
 int exec_elf(int argc, const char *args, u32 args_len);
 /* Start that program from the command thread, as an EXECEE. */
 void cmd_launch(int argc, const char *args, u32 args_len);
+int cmd_launch_side(int argc, const char *args, u32 args_len, int front_first);
 /* 1 while a program runs */
 int exec_running(void);
 /* Is the program running the shell (the kernel's shell_path())? */
@@ -324,6 +353,8 @@ void kpoke16(u32 a, u32 v);
 struct mx_crtc;
 void kvideo_init(void);
 int kvideo_crtc_set(const struct mx_crtc *c);
+int kvideo_video_set(const struct mx_crtc *c, int prog);
+int kvideo_video_set_prog(const struct mx_crtc *c);
 void kvideo_board_offset(int code, int *dx, int *dy);
 /* kernel version 31: the video settings (<mx/screen.h>) as the kernel uses
    them; a video.* key changed; the command thread's part; a pad's buttons
@@ -397,6 +428,7 @@ int kperf_stop(void);
 void ptab_state(int proc, int state);
 void ptab_service(int proc);
 int ptab_is_service(int proc);
+int ptab_is_shell(int proc);
 void exec_service_next(void);
 void boot_started(int proc);
 void ptab_shell(int proc);
@@ -428,6 +460,8 @@ int ptab_waiting(int proc);
 int ptab_list(struct mx_proc_info *p, int max);
 struct mx_proc_mem;
 void ptab_space(int proc, u32 space);
+u32 ptab_space_id(int proc);
+void ptab_space_gone(u32 space);
 int ptab_memory(struct mx_proc_mem *m, int max);
 /* step 4c: a process beside ends alone */
 int exec_side_ended(int proc);

@@ -26,22 +26,9 @@
 
 #include "mxlink.h"
 
-#ifdef MXLINK_EMU
-/* PCSX2's kernel loads no mxsock: no network (and the room for the code) */
-void knet_start(void) {}
-void knet_report(void) {}
-void knet_setting(void) {}
-int knet_changed(void) { return 0; }
-void knet_now(void) {}
-int knet_status(struct mx_net_status *s) {
-  memset(s, 0, sizeof *s);
-  return 0;
-}
-int knet_addr(u32 *ip, u32 *mask, u32 *gw, int *dhcp) {
-  (void)ip, (void)mask, (void)gw, (void)dhcp;
-  return 0;
-}
-#else
+/* PCSX2's kernel: the same, when the test run gave it the network's modules
+   (main.c's emu_net; without them knet_start finds no mxsock and the
+   network stays off) */
 
 #define MAGIC 0x4D584E54 /* "MXNT" */
 
@@ -266,4 +253,3 @@ int knet_addr(u32 *ip, u32 *mask, u32 *gw, int *dhcp) {
   *ip = st()->ip, *mask = st()->mask, *gw = st()->gw, *dhcp = (int)st()->dhcp;
   return 1;
 }
-#endif

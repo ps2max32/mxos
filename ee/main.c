@@ -11,6 +11,7 @@
    gone. A reset command from the host (mxlink_restart) does the same
    ExecPS2. */
 
+#include <stdarg.h>
 #include <mx/bios.h>
 #include <mx/cpu.h>
 #include <mx/sifdma.h>
@@ -418,6 +419,7 @@ void exec_started(const char *path) {
 static volatile int side_ending;
 static void front_back_wake(void);
 static void after_program(void);
+static void screen(void);
 static char *parked_top(void);
 int side_end_pending(void) { return side_ending; }
 /* a process's end to its parent's event port (kernel version 15; since 55,
@@ -440,7 +442,9 @@ void side_end_now(void) {
   ptab_status(proc, &status);
   con_log(status ? CON_RED : CON_GREY, "process %d beside%s ended, exit status %d; the one in front goes on",
           proc, service > 0 ? " (the service)" : "", status);
+  kosd_proc_end(proc); /* its notice's picture was its memory */
   end_told(proc, status);
+  exec_proc_done(proc);
   ptab_wait_wake(proc);
   front_back_wake(); /* a spawn's starter that waits: the child is gone (as program_ended's) */
   side_ending = 0;
@@ -452,6 +456,10 @@ void side_end_now(void) {
     last_status = (u32)status;
     if (exec_park_service())
       kswap_host_end();
+    if (!con_shown()) { /* none is left to take the screen (the manager was the last) */
+      con_init();
+      screen();
+    }
     after_program();
   }
 }
@@ -742,6 +750,9 @@ void mx__crash_kept(struct mx_crash *c) {
 static char hang_kept[HANG_LINES][112] KEPT = {{0}};
 static u32 hang_n KEPT = 0;
 void hang_note(const char *line) {
+#ifdef MXLINK_EMU
+  mx_printf("mxkernel: %s\n", line); /* PCSX2: no host link to keep it for */
+#endif
   if (hang_n < HANG_LINES)
     mx_snprintf(hang_kept[hang_n++], sizeof hang_kept[0], "%s", line);
 }
@@ -864,6 +875,80 @@ void hang_log(void) {
   hang_n = 0;
 }
 
+#ifdef KWATCH
+/* make KWATCH=1 (a test build): dev.c's vblank hook found the command
+   thread woken and not come for 5 s; this thread (priority 2) puts the
+   console on and writes the threads, the front and the SIF on the TV, a
+   line a row from the top, then makes the background green. */
+static int kwatch_sema = -1;
+static u8 kwatch_stack[8192] __attribute__((aligned(16)));
+void kwatch_fire(void) {
+  if (kwatch_sema >= 0)
+    mx_bios_isignal_sema(kwatch_sema);
+}
+static u32 kwatch_row;
+static char kwatch_kept[80][128]; /* also to the host, every 3 s (the TV may be unreadable) */
+static void kwatch_line(u32 rgb, const char *fmt, ...) {
+  char *buf = kwatch_kept[kwatch_row < 80 ? kwatch_row : 79];
+  va_list ap;
+  va_start(ap, fmt);
+  mx_vsnprintf(buf, sizeof kwatch_kept[0], fmt, ap);
+  va_end(ap);
+  con_text(0, kwatch_row++, rgb, buf);
+}
+static void kwatch_thread(void *arg) {
+  (void)arg;
+  mx_bios_wait_sema(kwatch_sema);
+  con_init();
+  char line[128];
+  kwatch_line(CON_RED, "KWATCH: command thread not back for 5 s; returns %u restarts %u", returns, restarts);
+  kwatch_line(CON_YELLOW, "front: proc %d (running %d) shell parked %d manager %d; asked %d (seq %u done %u)",
+              end_proc_front(), exec_running(), exec_shell_parked(), kproc_manager(), front_want, front_seq,
+              front_done);
+  for (int i = 1; i < 64; i++)
+    if (ksched_describe(i, line, sizeof line))
+      kwatch_line(CON_WHITE, "%s", line);
+  int mx__sif_dbg_line(u32 i, char *buf, u32 size);
+  for (u32 i = 0;; i++) {
+    if (i >= 1 && i <= 6)
+      continue; /* the older received packets: no room */
+    int r = mx__sif_dbg_line(i, line, sizeof line);
+    if (!r)
+      break;
+    if (r > 0)
+      kwatch_line(CON_CYAN, "%s", line);
+  }
+  extern u32 mx__vm_dbg_last[12];
+  const u32 *d = mx__vm_dbg_last;
+  kwatch_line(CON_GREY, "VM last: va %08x epc %08x cause %08x x%u page %u", d[0], d[1], d[2], d[3], d[4]);
+  MX_R64(MX_GS_BGCOLOR) = 0x00ff00; /* green: written */
+  for (u32 round = 0;; round++) {
+    for (u32 i = 0; i < kwatch_row && i < 80; i++)
+      mx_printf("KW%u %s\n", round, kwatch_kept[i]);
+    mx_sleep_us(3000000);
+  }
+}
+static void kwatch_start(void) {
+  extern char _gp[];
+  struct {
+    s32 count, max_count, init_count, wait_threads;
+    u32 attr, option;
+  } sp = {0, 1, 0, 0, 0, 0};
+  kwatch_sema = mx_bios_create_sema(&sp);
+  struct {
+    int status;
+    void *func, *stack;
+    int stack_size;
+    void *gp;
+    int initial_priority, current_priority;
+    u32 attr, option;
+  } tp = {0, (void *)kwatch_thread, kwatch_stack, sizeof kwatch_stack, _gp, 2, 0, 0, 0};
+  int tid = mx_bios_create_thread(&tp);
+  if (tid >= 0)
+    mx_bios_start_thread(tid, 0);
+}
+#endif
+
 /* sif.c: a SIF wait of over 3 s (1 the send, 2 the answer). On the screen
    and kept for the host (hang_note): the log's host copy would go through
    the SIF that is stuck. */
@@ -892,6 +977,9 @@ void mx__sif_stuck(int where) {
     con_line(ROW_LAST + 2 + r, CON_YELLOW, "%s", line[r]);
     hang_note(line[r]);
   }
+#ifdef MXLINK_EMU
+  hang_threads(); /* PCSX2: the rest at once */
+#endif
 }
 
 int mxlink_crash(struct mx_crash *c) {
@@ -919,6 +1007,9 @@ static int caller_path(const char *path, char *out, u32 room) {
   return mx__fio_join(ptab_cwd(ksched_thread_proc(mx_bios_get_thread_id())), path, out, room);
 }
 
+/* the next start beside is a run in front (kernel version 67): set and read
+   by the starting thread within launch */
+static int run_in_front;
 static int launch(int argc, const char *args, u32 args_len, const char *swap, int beside,
                   const char *dir) {
   /* only the one in front starts a program in front (a service has its own
@@ -952,7 +1043,9 @@ static int launch(int argc, const char *args, u32 args_len, const char *swap, in
      mxlink_launch_beside) is a spawn and a wait: the caller goes on beside,
      as every starter */
   if (beside < 2 && mx_bios_get_thread_id() != cmd_thread_id()) {
+    run_in_front = 1; /* its main once it is in front (kproc_main) */
     int child = launch(argc, args, args_len, swap, 2, dir);
+    run_in_front = 0; /* also when it was refused before its start */
     int st = -1;
     /* version 63: started beside as every spawn, then given the front (a
        start that waits for its end is a run in front, as system()) */
@@ -1017,6 +1110,22 @@ static int launch(int argc, const char *args, u32 args_len, const char *swap, in
     no_shell = 1;
     if (!strncmp(launch_swap, "host:", 5))
       kswap_host(launch_swap);
+  }
+  /* kernel version 67: a spawn is started beside and stays there; the
+     caller stays in front all along (its handlers too: a shell's beam
+     racing strips went on no more while the other was loaded in front) */
+  if (beside == 2 && mx_bios_get_thread_id() != cmd_thread_id()) {
+    /* the modules loaded so far (the shell's USB drivers) stay: the
+       caller's end later keeps the IOP when none came after this (as the
+       park's way below); without it a shell's end restarted the kernel and
+       the host link with it */
+    if (iop_last)
+      iop_last = mx_iop_last_module();
+    exec_swap(launch_swap[0] ? launch_swap : 0);
+    exec_parent(ksched_thread_proc(mx_bios_get_thread_id()));
+    int front_first = run_in_front;
+    run_in_front = 0;
+    return cmd_launch_side(argc, launch_args, launch_len, front_first);
   }
   /* a program with its core at a run of its own and without VM waits for
      the other, in its own thread (not the command thread's takeover) */
@@ -1171,14 +1280,26 @@ int kproc_front_release(void) {
   cmd_wake();
   return 0;
 }
+/* kernel version 65: none in front. With a manager it chooses who comes:
+   the display off until that one's first picture (no console between a
+   game and the shell); without one the console, as Linux's fbcon while no
+   process has the screen. */
+static void free_screen(void) {
+  if (manager()) {
+    con_hide();
+    home_display_off();
+    return;
+  }
+  con_init();
+  screen();
+}
 /* the command thread: the front was given up, none in front */
 int free_pending(void) { return free_show; }
 void free_now(void) {
   free_show = 0;
   if (exec_running())
     return;
-  con_init();
-  screen();
+  free_screen();
   status_state(exec_beside_others() ? ST_FREE : ST_READY, 0);
   mx_debug_flush();
   mx_debug_sinks(MX_SINK_SIO | MX_SINK_TTY); /* none in front: the kernel's log to the host again */
@@ -1203,8 +1324,17 @@ void free_now(void) {
    gives the front to its starter now */
 void kproc_main(void) {
   int me = ksched_thread_proc(mx_bios_get_thread_id());
-  if (me <= 0 || !ptab_bg_take(me))
+  int how = me > 0 ? ptab_bg_take(me) : 0;
+  if (!how)
     return;
+  /* kernel version 67: a run in front (its starter waits for its end, as
+     system()): started beside, its main once its starter gave it the front
+     (at most 5 s) */
+  if (how == 2) {
+    for (int w = 0; w < 5000 && me != end_proc_front() && ptab_alive(me); w++)
+      mx_sleep_us(1000);
+    return;
+  }
   int par = ptab_parent(me);
   if (par > 0 && kproc_front_give(par) < 0)
     con_log(CON_RED, "process %d: the front not given back to %d", me, par);
@@ -1628,6 +1758,8 @@ static int iop_cleanup_checked(void) {
   return -1;
 }
 
+/* the IOP was reset at this start: its devices come again (root_again) */
+static int iop_was_reset;
 static int boot_iop(void) {
   /* what the program loaded is there for the next one, and from now on */
   if (launch_argc || launch_cleanup) {
@@ -1644,6 +1776,7 @@ static int boot_iop(void) {
   if (iop_kept() && iop_cleanup_checked() == 0)
     return 0;
 reset:
+  iop_was_reset = 1;
   if (returned)
     con_log(CON_GREY, "the program changed the IOP: reset");
   if (read_modules() < 0)
@@ -1708,6 +1841,8 @@ static void stopped(void) {
 static void after_program(void);
 enum { ROOT_NOT_YET, ROOT_WAITING, ROOT_READY, ROOT_MISSING };
 static u32 root_state KEPT, root_t0 KEPT;
+/* the folder was there before this start's IOP reset: found again quietly */
+static u32 root_quiet KEPT;
 static int root_note KEPT;
 static char root_dir[MX_SETTING_VALUE] KEPT; /* the folder, without its last '/'; "" none */
 
@@ -1788,6 +1923,11 @@ static void root_found(int how) {
     knotify_resolve(root_note);
   root_note = 0;
   char text[MX_NOTIFY_TEXT];
+  if (root_quiet) {
+    root_quiet = 0;
+    con_log(CON_GREY, "system folder: %s again (%u s)", root_dir, kseconds() - root_t0);
+    return;
+  }
   if (how == 2) {
     ksetting_set_boot("system.root", root_dir); /* programs read it: this boot only */
     mx_snprintf(text, sizeof text,
@@ -1817,7 +1957,7 @@ static int root_wait(void) {
     return 1;
   }
   if (kseconds() - root_t0 >= ROOT_WAIT) {
-    root_state = ROOT_MISSING;
+    root_state = ROOT_MISSING, root_quiet = 0;
     char v[MX_SETTING_VALUE], text[MX_NOTIFY_TEXT];
     if (ksetting_get("system.root", v, sizeof v) > 0)
       mx_snprintf(text, sizeof text, "%s is not there: no shell and no swap file until it comes. "
@@ -2064,6 +2204,40 @@ static u32 default_args(char *to, u32 max, int *argc) {
 }
 
 #ifdef MXLINK_EMU
+/* The network on PCSX2 (its DEV9 with Ethernet on: the test runner's
+   PCSX2_NET=sockets, which puts the network's modules beside the kernel):
+   maxsdk's drivers and stack as on the PS2, without mxfast (host: is
+   PCSX2's own). net.mode is dhcp unless a test run's settings say otherwise.
+   Loaded once: a restart after a program finds mxsock there. Without
+   host:mxsock.irx there is no network, as before. */
+static void emu_net(void) {
+  static const char *const names[] = {"mxdev9", "mxeth", "mxnet", "mxsock"};
+  struct mx_iop_module m;
+  char path[32];
+  if (mx_sif_init() < 0)
+    return;
+  if (mx_iop_find_module("mxsock", &m) <= 0) {
+    int fd = mx_fio_open("host:mxsock.irx", MX_FIO_RDONLY);
+    if (fd < 0)
+      return;
+    mx_fio_close(fd);
+    for (u32 i = 0; i < sizeof names / sizeof names[0]; i++) {
+      mx_snprintf(path, sizeof path, "host:%s.irx", names[i]);
+      int id = mx_iop_load_module(path);
+      if (id < 0) {
+        mx_printf("mxkernel: %s: %d, no network\n", path, id);
+        return;
+      }
+    }
+    mx_printf("mxkernel: the network's modules loaded\n");
+  }
+  char v[MX_SETTING_VALUE];
+  if (ksetting_get("net.mode", v, sizeof v) <= 0)
+    ksetting_set("net.mode", "dhcp");
+  knet_start();
+  knet_report();
+}
+
 /* The IOP as PCSX2 starts it, and the program from host:mxload.txt: its path
    and arguments, in words. The program's end marker ends the run. */
 static void emu_main(void) {
@@ -2108,8 +2282,9 @@ static void emu_main(void) {
   if (!returned)
     mx_printf("mxkernel: host:mxswap.irx: %d\n", mx_iop_load_module("host:mxswap.irx"));
 #endif
-  iop_last = mx_iop_last_module(); /* iop_kept: the IOP as PCSX2 started it */
   settings_load(""); /* host:settings.dat, a test run's host:*.txt over it */
+  emu_net();
+  iop_last = mx_iop_last_module(); /* iop_kept: the IOP as PCSX2 started it */
   con_init();        /* again: in the settings' video mode (kernel version 31) */
   /* mx OS plan 4e: the VM at the boot, as main's (not with PCSX2's
      recompiler, which raises no TLB misses) */
@@ -2236,7 +2411,7 @@ int main(int argc, char **argv) {
        reads the kernel's directory */
     settings_load(module_dir);
     read_conf();
-    root_state = ROOT_NOT_YET, root_note = 0, root_dir[0] = 0; /* kernel version 47 */
+    root_state = ROOT_NOT_YET, root_note = 0, root_dir[0] = 0, root_quiet = 0; /* kernel version 47 */
     KT(0xffff00, 0);
     /* mx OS plan step 4a, part 2: on a console whose video the kernel sets
        itself, the BIOS is not used from here (elsewhere, PCSX2 too, its
@@ -2262,6 +2437,11 @@ int main(int argc, char **argv) {
     status_state(ST_BOOT, "failed");
     stopped();
   }
+  /* after a restart with the IOP reset (a host's reset, a program that
+     changed the IOP) the folder's device comes again: waited for as at the
+     boot, else the shell on it is not found (kernel version 66) */
+  if (iop_was_reset && root_state == ROOT_READY && root_dir[0] && strncmp(root_dir, "host:", 5))
+    root_state = ROOT_NOT_YET, root_quiet = 1;
 #ifdef MXOS_BUNDLE
   /* the loader's name of a USB drive (mass:, mass0:) is usb0: with the
      kernel's drivers (bdm) */
@@ -2299,6 +2479,9 @@ int main(int argc, char **argv) {
   /* the tty is up (mxfast): the debug output to ps2client too */
   mx_debug_sinks(MX_SINK_SIO | MX_SINK_TTY);
   knet_report();
+#ifdef KWATCH
+  kwatch_start();
+#endif
   if (cmd_init() < 0) {
     con_log(CON_RED, "the command thread did not start");
     stopped();
@@ -2439,13 +2622,30 @@ void program_ended(void) {
   end_counts(&threads_left, &semas_left, &calls_left);
   end_reset_state();
   exec_ended();
-  con_init();
-  screen();
+  /* kernel version 65: the console as Linux's fbcon, only while no process
+     has the screen: not set up here (a GS reset and the mode written again,
+     its picture between the program and the shell). The log is kept as
+     text; it is drawn below when none comes to the front. */
+  con_hide();
   u32 threads, semas;
   end_ended(&threads, &semas);
   extern u32 mx__vm_core_refills;
   con_log(CON_GREY, "ended without a restart: %u threads, %u semaphores (%u core refills beside)", threads,
           semas, mx__vm_core_refills);
+  {
+    u32 mx__vm_live_freed(void);
+    static u32 live_seen;
+    u32 mx__vm_spaces_used(u32 *bits), bits;
+    u32 used = mx__vm_spaces_used(&bits);
+    char who[96];
+    void ptab_spaces_text(char *buf, u32 size);
+    ptab_spaces_text(who, sizeof who);
+    con_log(CON_GREY, "  address spaces in use: %u (%02x); processes:%s", used, bits, who);
+    if (mx__vm_live_freed() != live_seen) { /* kernel version 67: must not happen (exec.c's kvm_space_drop) */
+      live_seen = mx__vm_live_freed();
+      con_log(CON_RED, "VM: %u spaces freed while live", live_seen);
+    }
+  }
   {
     /* what woke those beside while it was in front (mx OS plan step 6) */
     static struct mx_proc_mem pm[9];
@@ -2471,7 +2671,9 @@ void program_ended(void) {
      and one of them claims the front when it draws again (kproc_front_wait)
      or the manager gives it */
   exec_front_ended(ended, (int)last_status);
+  kosd_proc_end(ended); /* its notice's picture was its memory */
   end_told(ended, (int)last_status);
+  exec_proc_done(ended);
   ptab_wait_wake(ended);
   /* a spawn's starter asleep until its front is back (launch): it looks
      again, as the child is gone. With a manager the front stays free after
@@ -2487,6 +2689,7 @@ void program_ended(void) {
     int par = ptab_parent(ended);
     static char gone[sizeof last_path];
     memcpy(gone, last_path, sizeof gone);
+    /* (its display off until its first picture: exec_unpark's home_video_again) */
     if (!manager() && par > 0 && !ptab_is_service(par) && exec_proc_parked(par) && front_from_free(par) == 0) {
       con_log(last_status ? CON_RED : CON_GREEN, "%s returned, exit status %d: back to %s", gone,
               (int)last_status, last_path);
@@ -2497,6 +2700,9 @@ void program_ended(void) {
     }
   }
   if (exec_beside_others()) {
+    /* the manager chooses who comes (the shell takes the front back): the
+       display off until that one's first picture; without one the console */
+    free_screen();
     con_log(last_status ? CON_RED : CON_GREEN, "%s returned, exit status %d; the front is free", last_path,
             (int)last_status);
     status_state(ST_FREE, 0); /* not the run's end: they run on */
@@ -2506,5 +2712,7 @@ void program_ended(void) {
   }
   if (exec_park_service())
     kswap_host_end(); /* MXOS's swap file again after a host's run on its own */
+  con_init(); /* none beside, none in front: the console */
+  screen();
   after_program();
 }
