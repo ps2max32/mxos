@@ -2645,6 +2645,16 @@ void program_ended(void) {
       live_seen = mx__vm_live_freed();
       con_log(CON_RED, "VM: %u spaces freed while live", live_seen);
     }
+    /* maxsdk's sif.c: a call sent past a server's turn (one call per server)
+       whose answer had not come within 2 s: a turn that leaked */
+    extern u32 mx__sif_overtaken, mx__sif_overtaken_last[4];
+    static u32 over_seen;
+    if (mx__sif_overtaken != over_seen) {
+      over_seen = mx__sif_overtaken;
+      const u32 *l = mx__sif_overtaken_last;
+      con_log(CON_RED, "SIF: %u calls sent past a busy server; the last: server %08x, client %08x, function %u, %u ms in flight",
+              over_seen, l[0], l[1], l[2], l[3]);
+    }
   }
   {
     /* what woke those beside while it was in front (mx OS plan step 6) */
