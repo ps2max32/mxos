@@ -73,7 +73,7 @@ SRCS = main.c cmd.c exec.c con.c font.c tlb.c pad.c home.c kosd.c end.c notrace.
        ptab.c dev.c swap.c settings.c time.c net.c kpic.c kperf.c
 # the IOP modules, in $(OUT)/MXOS: files of the memory card (mc0:/MXOS)
 MODULES = poweroff mxdev9 mxeth mxnet mxfast ioptrap sio2man mxmc mcserv padman libsd mxsnd \
-          mxio mxsock usbd mxpad bdm bdmfs_fatfs usbmass_bd mx4sio_bd mxata mxswap
+          mxio mxsock usbd mxpad bdm bdmfs_fatfs mxumass mx4sio_bd mxata mxswap
 
 # the last MiB of main memory (maxsdk's <mx/cpu.h>: MX_KERNEL_LO): the code in
 # its first half, the data in the second, the VM's tables in its last 64 KiB
@@ -96,7 +96,7 @@ bundle:
 BUNDLE_AT = 0x01400000
 # in the order the kernel loads them (ee/main.c's module_names)
 BUNDLE_MODULES = chime poweroff mxdev9 mxeth mxnet mxfast ioptrap ps2link sio2man mxmc mcserv padman \
-                 libsd mxsnd mxio mxsock usbd mxpad bdm bdmfs_fatfs usbmass_bd mx4sio_bd mxata mxswap
+                 libsd mxsnd mxio mxsock usbd mxpad bdm bdmfs_fatfs mxumass mx4sio_bd mxata mxswap
 ifdef BUNDLE
 CFLAGS += -DMXOS_BUNDLE
 OBJS_BUNDLE = $(OUT)/obj/bundle.o
@@ -171,7 +171,7 @@ $(OUT)/MXOS/%.irx: $(PS2MAX_IRX)/%.irx
 # build dir whatever OUT is
 MAXSDK_IRX = $(PS2MAX)/build/libs/maxsdk/iop
 $(OUT)/MXOS/mxdev9.irx $(OUT)/MXOS/mxeth.irx $(OUT)/MXOS/mxnet.irx $(OUT)/MXOS/mxfast.irx \
-$(OUT)/MXOS/mxio.irx $(OUT)/MXOS/mxsock.irx $(OUT)/MXOS/usbmass_bd.irx $(OUT)/MXOS/mxata.irx \
+$(OUT)/MXOS/mxio.irx $(OUT)/MXOS/mxsock.irx $(OUT)/MXOS/mxumass.irx $(OUT)/MXOS/mxata.irx \
 $(OUT)/MXOS/mxpad.irx $(OUT)/MXOS/mxsnd.irx $(OUT)/MXOS/mxmc.irx $(OUT)/MXOS/mxswap.irx: maxsdk-iop
 	@mkdir -p $(dir $@)
 	cp $(MAXSDK_IRX)/$(notdir $@) $@

@@ -122,7 +122,7 @@ static const char *const module_names[] = {
     /* the storage drivers (kernel version 26: the kernel's, programs load
        none): bdm and its FAT file system, then USB drives, MX4SIO and the
        HDD; mxio watches them come and go (dev.c) */
-    "bdm", "bdmfs_fatfs", "usbmass_bd", "mx4sio_bd", "mxata",
+    "bdm", "bdmfs_fatfs", "mxumass", "mx4sio_bd", "mxata",
     /* the swap file on the IOP (kernel version 49; maxsdk's iop/vm/mxswap):
        used with the setting swap.iop */
     "mxswap",
@@ -1873,7 +1873,7 @@ static int root_device_is(const char *dev) {
   return ksetting_get("system.root", v, sizeof v) > 0 && !strncmp(v, dev, strlen(dev));
 }
 static int storage_wanted(const char *module) {
-  if (!strcmp(module, "usbmass_bd"))
+  if (!strcmp(module, "mxumass"))
     return !setting_off("storage.usb") || root_device_is("usb");
   if (!strcmp(module, "mxata"))
     return !setting_off("storage.ata") || root_device_is("ata");
