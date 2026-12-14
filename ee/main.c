@@ -104,7 +104,7 @@ static const char *shell_path(void);
 static int storage_wanted(const char *module); /* kernel version 47 */
 #define MODULE_MEM ((u8 *)0x01000000)
 enum {
-  M_CHIME, M_MXNET = 4, M_MXIO = 14, M_MXSOCK = 15, M_USBD = 16, M_MXPAD = 17, M_MXATA = 22, M_MXSWAP = 23
+  M_CHIME, M_MXNET = 4, M_MXIO = 14, M_MXSOCK = 15, M_USBD = 16, M_MXPAD = 17, M_MXATA = 24, M_MXSWAP = 25
 };
 static const char *const module_names[] = {
     "chime", "poweroff",
@@ -120,9 +120,11 @@ static const char *const module_names[] = {
     /* not on an older card: no USB pads (mxpad, on usbd: libs/maxsdk/docs/pad-bt-plan.md) */
     "usbd", "mxpad",
     /* the storage drivers (kernel version 26: the kernel's, programs load
-       none): bdm and its FAT file system, then USB drives, MX4SIO and the
-       HDD; mxio watches them come and go (dev.c) */
-    "bdm", "bdmfs_fatfs", "mxumass", "mx4sio_bd", "mxata",
+       none): bdm and its FAT file system, then USB drives, the SIO2's
+       (version 68: sio2hub, one lock for the SIO2 beside sio2man; MX4SIO on
+       it, and MMCE's file system, mmceman) and the HDD; mxio watches them
+       come and go (dev.c) */
+    "bdm", "bdmfs_fatfs", "mxumass", "sio2hub", "mx4sio_bd", "mmceman", "mxata",
     /* the swap file on the IOP (kernel version 49; maxsdk's iop/vm/mxswap):
        used with the setting swap.iop */
     "mxswap",
@@ -1828,7 +1830,7 @@ static void stopped(void) {
 /* ---- the system folder (kernel version 47) ------------------------------
 
    system.root names the folder MXOS's files are in (usb0:/PS2MAX,
-   ata0:/PS2MAX, mx4sio0:/PS2MAX, ...): shell.path and swap.path without a
+   ata0:/PS2MAX, mx4sio0:/PS2MAX, mmce1:/PS2MAX, ...): shell.path and swap.path without a
    device are in it. At the boot, after the IOP's drivers, the kernel waits
    for it (at most ROOT_WAIT seconds, asleep: the device watch's tick, twice
    a second, looks again), then attaches the swap file, then starts INIT.ELF,
@@ -1867,7 +1869,7 @@ static int setting_off(const char *key) {
   char v[8];
   return ksetting_get(key, v, sizeof v) > 0 && (!strcmp(v, "off") || !strcmp(v, "0") || !strcmp(v, "no"));
 }
-/* the device of system.root ("usb", "ata", "mx4sio"): its driver always */
+/* the device of system.root ("usb", "ata", "mx4sio", "mmce"): its driver always */
 static int root_device_is(const char *dev) {
   char v[MX_SETTING_VALUE];
   return ksetting_get("system.root", v, sizeof v) > 0 && !strncmp(v, dev, strlen(dev));
@@ -1879,6 +1881,10 @@ static int storage_wanted(const char *module) {
     return !setting_off("storage.ata") || root_device_is("ata");
   if (!strcmp(module, "mx4sio_bd"))
     return ksetting_on("storage.mx4sio") || root_device_is("mx4sio");
+  if (!strcmp(module, "mmceman"))
+    return !setting_off("storage.mmce") || root_device_is("mmce");
+  if (!strcmp(module, "sio2hub")) /* the lock of the two above */
+    return storage_wanted("mx4sio_bd") || storage_wanted("mmceman");
   return 1;
 }
 static int folder_there(const char *dir) {
@@ -1909,7 +1915,8 @@ static int root_find(void) {
     memcpy(root_dir, v, l + 1);
     return 1;
   }
-  static const char *const where[] = {"usb0:/PS2MAX", "ata0:/PS2MAX", "mx4sio0:/PS2MAX"};
+  static const char *const where[] = {"usb0:/PS2MAX", "ata0:/PS2MAX", "mx4sio0:/PS2MAX", "mmce1:/PS2MAX",
+                                      "mmce0:/PS2MAX"};
   for (u32 i = 0; i < sizeof where / sizeof where[0]; i++)
     if (folder_there(where[i])) {
       mx_snprintf(root_dir, sizeof root_dir, "%s", where[i]);
@@ -2145,8 +2152,9 @@ int kswap_path_set(const char *path, u32 mib) {
 /* the service started at the boot (kernel version 18): the setting
    service (settings.c imports SERVICES.CFG once), a path and its arguments
    between spaces; it calls mx_proc_service, and the program in front that
-   comes next starts */
-static char service_args[MX_SETTING_VALUE + 1];
+   comes next starts. A path without a device is in the kernel's own
+   directory (kernel version 68: MXLINK.ELF, from whichever card or slot) */
+static char service_args[sizeof module_dir + MX_SETTING_VALUE + 1];
 static u32 service_len;
 static int service_argc = -1; /* -1: not read yet */
 static int service_there(void) {
@@ -2164,6 +2172,13 @@ static int service_there(void) {
         i++;
       if (i == n)
         break;
+      if (!service_argc) {
+        int dev = 0;
+        for (int j = i; j < n && v[j] > ' ' && v[j] != '/' && !dev; j++)
+          dev = v[j] == ':';
+        for (const char *d = module_dir; !dev && *d;)
+          service_args[l++] = *d++;
+      }
       while (i < n && v[i] > ' ')
         service_args[l++] = v[i++];
       service_args[l++] = 0;

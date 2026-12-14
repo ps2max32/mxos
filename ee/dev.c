@@ -222,6 +222,8 @@ static const char *kind_name(u32 kind) {
     return "USB drive";
   case MX_DEV_MX4SIO:
     return "SD card";
+  case MX_DEV_MMCE:
+    return "SD card (MMCE)";
   case MX_DEV_HDD:
     return "Hard disk";
   default:

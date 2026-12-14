@@ -49,7 +49,8 @@ What it adds to ps2link:
   program's voices and stream and stays running for the next program. The
   module does not stay on the IOP.
 - A service: `mc0:/MXOS/SERVICES.CFG` names a program (a path and its
-  arguments) that starts at the boot and after a restart, before the shell,
+  arguments; a path without a device is in the kernel's directory, kernel
+  version 68) that starts at the boot and after a restart, before the shell,
   and stays beside every program in front (kernel version 18). It is the
   host link's app (`MXLINK.ELF`, from apps/mxlink): from kernel version
   20 it takes ps2client's `execee` and ping, which the kernel passes on to

@@ -73,7 +73,7 @@ SRCS = main.c cmd.c exec.c con.c font.c tlb.c pad.c home.c kosd.c end.c notrace.
        ptab.c dev.c swap.c settings.c time.c net.c kpic.c kperf.c
 # the IOP modules, in $(OUT)/MXOS: files of the memory card (mc0:/MXOS)
 MODULES = poweroff mxdev9 mxeth mxnet mxfast ioptrap sio2man mxmc mcserv padman libsd mxsnd \
-          mxio mxsock usbd mxpad bdm bdmfs_fatfs mxumass mx4sio_bd mxata mxswap
+          mxio mxsock usbd mxpad bdm bdmfs_fatfs mxumass sio2hub mx4sio_bd mmceman mxata mxswap
 
 # the last MiB of main memory (maxsdk's <mx/cpu.h>: MX_KERNEL_LO): the code in
 # its first half, the data in the second, the VM's tables in its last 64 KiB
@@ -96,7 +96,7 @@ bundle:
 BUNDLE_AT = 0x01400000
 # in the order the kernel loads them (ee/main.c's module_names)
 BUNDLE_MODULES = chime poweroff mxdev9 mxeth mxnet mxfast ioptrap ps2link sio2man mxmc mcserv padman \
-                 libsd mxsnd mxio mxsock usbd mxpad bdm bdmfs_fatfs mxumass mx4sio_bd mxata mxswap
+                 libsd mxsnd mxio mxsock usbd mxpad bdm bdmfs_fatfs mxumass sio2hub mx4sio_bd mmceman mxata mxswap
 ifdef BUNDLE
 CFLAGS += -DMXOS_BUNDLE
 OBJS_BUNDLE = $(OUT)/obj/bundle.o
@@ -165,14 +165,15 @@ $(OUT)/MXOS/%.irx: $(PS2MAX_IRX)/%.irx
 	cp $< $@
 
 # maxsdk's network drivers, stack and fast path, its file and socket
-# services, its sound, its USB mass storage driver in place of ps2sdk's and its HDD
-# driver: all built by one make of maxsdk's iop/ (one per module would run
+# services, its sound, its USB mass storage driver in place of ps2sdk's, its HDD
+# driver and the SIO2's (sio2hub, MX4SIO, MMCE): all built by one make of maxsdk's iop/ (one per module would run
 # in parallel with -j and build the same files at once), into maxsdk's own
 # build dir whatever OUT is
 MAXSDK_IRX = $(PS2MAX)/build/libs/maxsdk/iop
 $(OUT)/MXOS/mxdev9.irx $(OUT)/MXOS/mxeth.irx $(OUT)/MXOS/mxnet.irx $(OUT)/MXOS/mxfast.irx \
 $(OUT)/MXOS/mxio.irx $(OUT)/MXOS/mxsock.irx $(OUT)/MXOS/mxumass.irx $(OUT)/MXOS/mxata.irx \
-$(OUT)/MXOS/mxpad.irx $(OUT)/MXOS/mxsnd.irx $(OUT)/MXOS/mxmc.irx $(OUT)/MXOS/mxswap.irx: maxsdk-iop
+$(OUT)/MXOS/mxpad.irx $(OUT)/MXOS/mxsnd.irx $(OUT)/MXOS/mxmc.irx $(OUT)/MXOS/mxswap.irx \
+$(OUT)/MXOS/sio2hub.irx $(OUT)/MXOS/mx4sio_bd.irx $(OUT)/MXOS/mmceman.irx: maxsdk-iop
 	@mkdir -p $(dir $@)
 	cp $(MAXSDK_IRX)/$(notdir $@) $@
 maxsdk-iop:
@@ -194,14 +195,14 @@ mxlink-iop:
 
 # the shell: mc0:/MXOS/MXSHELL.ELF, and the storage drivers it loads from
 # there; the host link's app, the service the kernel starts at the boot
-# (SERVICES.CFG: kernel version 20)
+# (SERVICES.CFG: kernel version 20; a path in the kernel's directory since 68)
 shell: mxlink-iop
 	$(MAKE) -C $(MXSHELL) OUT=$(OUT)/mxshell
 	@mkdir -p $(OUT)/MXOS
 	cp $(OUT)/mxshell/MXOS/* $(OUT)/MXOS/
 	cp $(OUT)/mxlink/mxlink.elf $(OUT)/MXOS/MXLINK.ELF
 	cp icon/icon.sys icon/MXOS.ICN $(OUT)/MXOS/
-	printf '%sMXLINK.ELF\n' '$(or $(MODULE_DIR),mc0:/MXOS/)' > $(OUT)/MXOS/SERVICES.CFG
+	printf 'MXLINK.ELF\n' > $(OUT)/MXOS/SERVICES.CFG
 
 # INIT.ELF, the boot script's program (init/; kernel version 46): beside the
 # kernel in its directory, with an RC.SH there
