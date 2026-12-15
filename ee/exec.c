@@ -692,7 +692,7 @@ static void core_split(struct park_slot *q) {
   if (q->beside)
     kproc_side_split(q->side_rec, q->core_fast);
   ptab_split(q->proc, 1);
-  con_log(CON_GREY, "  process %d: its core's fast part (%u KiB) as pages, %d stacks kept", q->proc,
+  con_debug("  process %d: its core's fast part (%u KiB) as pages, %d stacks kept", q->proc,
           (q->core_end - q->core_fast) >> 10, n);
 }
 /* back in front: its fast part whole again where it was, before its core
@@ -704,7 +704,7 @@ static void core_join(struct park_slot *q) {
   mx__vm_core_join(q->space);
   q->split = 0;
 
-  con_log(CON_GREY, "  process %d: its core whole again (%u us)", q->proc, (mx_count() - t0) / (MX_EE_HZ / 1000000));
+  con_debug("  process %d: its core whole again (%u us)", q->proc, (mx_count() - t0) / (MX_EE_HZ / 1000000));
   kproc_side_split(q->side_rec, 0);
   ptab_split(q->proc, 0);
 }
@@ -1635,15 +1635,15 @@ int exec_elf(int argc, const char *args, u32 args_len) {
     fast = core_end;
   if (core_off_at) {
     *core_off_at = mx__core_off;
-    con_log(CON_GREY, "  its core at physical %08x-%08x, ASID %u: interrupt part %u KiB, fast part %u KiB",
+    con_debug("  its core at physical %08x-%08x, ASID %u: interrupt part %u KiB, fast part %u KiB",
             LOW + mx__core_off, core_end + mx__core_off, mx__asid, (fast - LOW) >> 10,
             (core_end - fast) >> 10);
   }
   if (vm)
-    con_log(CON_GREY, "  %u KiB loaded, %d VM segment%s left to the program", bytes >> 10, vm,
+    con_debug("  %u KiB loaded, %d VM segment%s left to the program", bytes >> 10, vm,
             vm == 1 ? "" : "s");
   else
-    con_log(CON_GREY, "  %u KiB loaded, entry %08x", bytes >> 10, eh.entry);
+    con_debug("  %u KiB loaded, entry %08x", bytes >> 10, eh.entry);
 
   mx_dcache_flush_all();
   mx_icache_invalidate_all();
@@ -1926,9 +1926,9 @@ int exec_elf_side(int argc, const char *args, u32 args_len, int front_first) {
   parks[npark] = q;
   npark++;
   mx_irq_restore(was);
-  con_log(CON_GREY, "  its core at physical %08x-%08x, ASID %u: interrupt part %u KiB, fast part %u KiB",
+  con_debug("  its core at physical %08x-%08x, ASID %u: interrupt part %u KiB, fast part %u KiB",
           phys, phys + run, q->asid, (fast - LOW) >> 10, (va_end - fast) >> 10);
-  con_log(CON_GREY, "  %u KiB loaded beside, process %d", bytes >> 10, proc);
+  con_debug("  %u KiB loaded beside, process %d", bytes >> 10, proc);
   kperf_exec(proc, q->asid, path); /* the host's profiler run (host:mxperf.txt) */
   if (mx_bios_start_thread(tid, l) < 0) {
     con_log(CON_RED, "%s: cannot start its thread", path);

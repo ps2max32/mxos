@@ -279,7 +279,7 @@ static void counts_report(const u32 *n, const char *what, int log) {
   for (int i = 0; i < 256; i++)
     total += n[i];
   if (log)
-    con_log(CON_GREY, "  %s: %u%s", what, total, total ? ", by number:" : "");
+    con_debug("  %s: %u%s", what, total, total ? ", by number:" : "");
   else
     mx_printf("mxkernel:   %s: %u%s\n", what, total, total ? ", by number:" : "");
   for (int i = 0; i < 256; i++) {
@@ -287,7 +287,7 @@ static void counts_report(const u32 *n, const char *what, int log) {
       continue;
     if (len > 60) {
       if (log)
-        con_log(CON_GREY, "  %s", line);
+        con_debug("  %s", line);
       else
         mx_printf("mxkernel:   %s\n", line);
       len = 0;
@@ -297,7 +297,7 @@ static void counts_report(const u32 *n, const char *what, int log) {
   }
   if (len) {
     if (log)
-      con_log(CON_GREY, "  %s", line);
+      con_debug("  %s", line);
     else
       mx_printf("mxkernel:   %s\n", line);
   }
@@ -334,7 +334,7 @@ static void bios_calls_report(int log) {
     char line[112];
     for (u32 i = 0; mx__sif_by_line(i, line, sizeof line); i++)
       if (log)
-        con_log(CON_GREY, "  %s", line);
+        con_debug("  %s", line);
       else
         mx_printf("mxkernel:   %s\n", line);
   }
@@ -2512,7 +2512,7 @@ int main(int argc, char **argv) {
    shell. */
 static void after_program(void) {
   if (chime)
-    con_log(CON_GREY, "sound reset: %d voices were on, auto DMA %d; blip envelope %04x",
+    con_debug("sound reset: %d voices were on, auto DMA %d; blip envelope %04x",
             chime >> 2 & 63, chime >> 8 & 3, chime >> 12 & 0xFFFF);
   if (returned) {
     con_log(last_status ? CON_RED : CON_GREEN, "%s returned, exit status %d", last_path,
@@ -2645,7 +2645,7 @@ void program_ended(void) {
   u32 threads, semas;
   end_ended(&threads, &semas);
   extern u32 mx__vm_core_refills;
-  con_log(CON_GREY, "ended without a restart: %u threads, %u semaphores (%u core refills beside)", threads,
+  con_debug("ended without a restart: %u threads, %u semaphores (%u core refills beside)", threads,
           semas, mx__vm_core_refills);
   {
     u32 mx__vm_live_freed(void);
@@ -2655,7 +2655,7 @@ void program_ended(void) {
     char who[96];
     void ptab_spaces_text(char *buf, u32 size);
     ptab_spaces_text(who, sizeof who);
-    con_log(CON_GREY, "  address spaces in use: %u (%02x); processes:%s", used, bits, who);
+    con_debug("  address spaces in use: %u (%02x); processes:%s", used, bits, who);
     if (mx__vm_live_freed() != live_seen) { /* kernel version 67: must not happen (exec.c's kvm_space_drop) */
       live_seen = mx__vm_live_freed();
       con_log(CON_RED, "VM: %u spaces freed while live", live_seen);
@@ -2680,13 +2680,13 @@ void program_ended(void) {
       char name[24];
       ptab_name(pm[i].id, name, sizeof name);
       if (runs != ~0u)
-        con_log(CON_GREY, "  %s beside: ran %u times, core %u pinned %u paged %u frames", name, runs, pm[i].core,
+        con_debug("  %s beside: ran %u times, core %u pinned %u paged %u frames", name, runs, pm[i].core,
                 pm[i].pinned, pm[i].paged);
     }
   }
   u32 n_intc, n_dmac;
   kirq_counts(&n_intc, &n_dmac);
-  con_log(CON_GREY, "the kernel first at %u INTC and %u DMAC interrupts (%u others to the BIOS)",
+  con_debug("the kernel first at %u INTC and %u DMAC interrupts (%u others to the BIOS)",
           n_intc, n_dmac, kirq_bios_count());
   if (threads_left || semas_left || calls_left)
     con_log(CON_RED, "the end left %u threads, %u semaphores, %u IOP calls, %u RPC packets",

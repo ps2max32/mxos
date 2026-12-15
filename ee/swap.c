@@ -89,7 +89,7 @@ static int attach(void) {
   }
   mx_snprintf(text, sizeof text, "The swap file is on %s: do not remove %s.", device, device);
   resolve();
-  warn_id = knotify_add(MX_NOTIFY_SWAP, 1, MX_NOTIFY_ACTION_SWAP, "", "Swap file in use", text);
+  warn_id = knotify_add(MX_NOTIFY_SWAP, 2, MX_NOTIFY_ACTION_SWAP, "", "Swap file in use", text); /* no error */
   return 0;
 }
 

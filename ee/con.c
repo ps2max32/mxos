@@ -217,12 +217,7 @@ static char log_text[NLOG][LOG_COLS + 1];
 static u32 log_rgb[NLOG];
 static u32 log_n;
 
-void con_log(u32 rgb, const char *fmt, ...) {
-  char buf[CON_COLS + 1];
-  va_list ap;
-  va_start(ap, fmt);
-  mx_vsnprintf(buf, sizeof buf, fmt, ap);
-  va_end(ap);
+static void log_out(const char *buf) {
   /* the debug output goes through the IOP's file server, which a running
      program has taken over (its SIF receive buffer): only without one */
   if (!exec_running())
@@ -233,6 +228,26 @@ void con_log(u32 rgb, const char *fmt, ...) {
     int n = mx_snprintf(line, sizeof line, "mxkernel: %s\n", buf);
     klog_write(line, (u32)n);
   }
+}
+
+/* a detail (counts, statistics): the debug output and the kernel's log only,
+   not the screen, where it pushed a program's own lines out */
+void con_debug(const char *fmt, ...) {
+  char buf[CON_COLS + 1];
+  va_list ap;
+  va_start(ap, fmt);
+  mx_vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  log_out(buf);
+}
+
+void con_log(u32 rgb, const char *fmt, ...) {
+  char buf[CON_COLS + 1];
+  va_list ap;
+  va_start(ap, fmt);
+  mx_vsnprintf(buf, sizeof buf, fmt, ap);
+  va_end(ap);
+  log_out(buf);
   u32 nlog = con_rows - LOG0;
   if (log_n == nlog) {
     for (u32 i = 1; i < nlog; i++) {

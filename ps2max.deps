@@ -2,5 +2,5 @@
 # (ps2max32/docker: scripts/fetch-deps.sh). Written by scripts/deps.sh of
 # ps2max32/docker from a ps2max tree: the ones it was built and tested with.
 LLVM_REF=c8583461439e7c1fcd32798b99a2d8c75a74b277
-MAXSDK_REF=f35e38983658691d3d3e125dfada4971dfbf5210
+MAXSDK_REF=46657c57052e97bef7fa24d537c8060c37d7dcee
 MXLINK_REF=75063a700f261be168709c06c1a5f916a2c57d74

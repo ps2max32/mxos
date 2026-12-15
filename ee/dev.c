@@ -57,7 +57,8 @@ static void notify_event(void) {
   kmsg_post_all(&e, sizeof e);
 }
 
-/* a notification of the kernel's (source "") or of process proc: its id */
+/* a notification of the kernel's (source "") or of process proc: its id.
+   urgent 2: urgent (it stays), but no error: yellow on the screen, not red */
 int knotify_add(u32 kind, int urgent, u32 action, const char *source, const char *title,
                 const char *text) {
   struct mx_notify n;
@@ -75,7 +76,7 @@ int knotify_add(u32 kind, int urgent, u32 action, const char *source, const char
   const u32 *from = (const u32 *)&n;
   for (u32 i = 0; i < sizeof n / 4; i++)
     to[i] = from[i];
-  con_log(urgent ? CON_RED : CON_YELLOW, "%s: %s", n.title, n.text);
+  con_log(urgent == 1 ? CON_RED : CON_YELLOW, "%s: %s", n.title, n.text);
   notify_event();
   return (int)n.id;
 }

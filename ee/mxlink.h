@@ -39,6 +39,7 @@ void con_line(u32 row, u32 rgb, const char *fmt, ...) __attribute__((format(prin
 /* The event log at the bottom of the screen: one line more, scrolled; also
    on the debug output when it is safe (no program running). */
 void con_log(u32 rgb, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+void con_debug(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 /* ---- the status screen (main.c) ---------------------------------------- */
 
