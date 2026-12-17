@@ -6,10 +6,11 @@
 #
 #   make            build/apps/mxos/MXKERNEL.ELF (in the last MiB of main
 #                   memory: to boot from the PS2's storage)
-#   make shell      mxshell (apps/mxshell, MXSHELL=<its directory>) and its
-#                   storage drivers into build/apps/mxos/MXOS, for the card;
-#                   with mxlink's app (MXLINK.ELF), SERVICES.CFG and the
-#                   folder's icon for the card browser (icon/)
+#   make shell      mxlink's app (MXLINK.ELF), SERVICES.CFG and the folder's
+#                   icon for the card browser (icon/) into build/apps/mxos/MXOS,
+#                   for the card; mxshell (apps/mxshell, MXSHELL=<its
+#                   directory>) into build/apps/mxos/PS2MAX/mxshell, for the
+#                   system folder (an SD card, a USB drive)
 #   make emu        build/apps/mxos-emu/mxkernel.elf:
 #                   the kernel for PCSX2: libmxk programs need one; the network
 #                   when host:mxsock.irx is there (the runner's PCSX2_NET=sockets);
@@ -193,13 +194,16 @@ mxlink-iop:
 	$(MAKE) -C $(MXLINK) OUT=$(OUT)/mxlink
 .PHONY: mxlink-iop
 
-# the shell: mc0:/MXOS/MXSHELL.ELF, and the storage drivers it loads from
-# there; the host link's app, the service the kernel starts at the boot
-# (SERVICES.CFG: kernel version 20; a path in the kernel's directory since 68)
+# the host link's app, the service the kernel starts at the boot
+# (SERVICES.CFG: kernel version 20; a path in the kernel's directory since
+# 68); the shell in the system folder, PS2MAX/mxshell, as the store installs
+# it (the setting shell.path, MXSHELL/MXSHELL.ELF there: kernel version 47),
+# not on the card
 shell: mxlink-iop
-	$(MAKE) -C $(MXSHELL) OUT=$(OUT)/mxshell
-	@mkdir -p $(OUT)/MXOS
-	cp $(OUT)/mxshell/MXOS/* $(OUT)/MXOS/
+	$(MAKE) -C $(MXSHELL) OUT=$(OUT)/mxshell $(OUT)/mxshell/PS2MAX/mxshell/MXSHELL.ELF
+	@mkdir -p $(OUT)/MXOS $(OUT)/PS2MAX/mxshell
+	cp $(OUT)/mxshell/PS2MAX/mxshell/* $(OUT)/PS2MAX/mxshell/
+	rm -f $(OUT)/MXOS/MXSHELL.ELF
 	cp $(OUT)/mxlink/mxlink.elf $(OUT)/MXOS/MXLINK.ELF
 	cp icon/icon.sys icon/MXOS.ICN $(OUT)/MXOS/
 	printf 'MXLINK.ELF\n' > $(OUT)/MXOS/SERVICES.CFG

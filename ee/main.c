@@ -724,6 +724,51 @@ void mx__crash_end(int status) {
     mxlink_return(status);
 }
 
+/* exception.c: an exception as it comes in (nth 1: in the report of the
+   first). Kept over a restart and logged with a hang's report (hang_log): the
+   report itself may never reach the host. The instruction there as the CPU's
+   data side sees it and as it is in memory: not the same, or the same and
+   good, says whose fault it was (the caches, or the code). */
+#define NSEEN 4
+static struct crash_seen {
+  u32 epc, cause, badvaddr, status, ra, sp, asid, core_off, tid, nth, word[3], mem[3];
+} seen[NSEEN] KEPT = {{0}};
+static u32 nseen KEPT = 0;
+void mx__crash_seen(const struct mx_crash *x, int nth) {
+  /* the one before had its report: only those with a fault in it stay */
+  if (!nth && nseen && nseen <= NSEEN && !seen[nseen - 1].nth)
+    nseen--;
+  if (nseen >= NSEEN)
+    return;
+  struct crash_seen *c = &seen[nseen++];
+  memset(c, 0, sizeof *c);
+  c->epc = x->epc, c->cause = x->cause, c->badvaddr = x->badvaddr, c->status = x->status;
+  c->ra = x->ra, c->sp = x->sp;
+  c->asid = mx__asid, c->core_off = mx__core_off, c->nth = (u32)nth;
+  c->tid = ksched_active() ? (u32)mx_bios_get_thread_id() : 0;
+  if (c->epc < MX_CORE_LO + 4 || c->epc >= MX_KERNEL_HI - 8 || (c->epc & 3))
+    return;
+  for (u32 i = 0; i < 3; i++) {
+    const u32 *at = (const u32 *)(uintptr_t)(c->epc - 4 + 4 * i);
+    c->mem[i] = *(const volatile u32 *)MX_UNCACHED(at);
+    if (x->code != 2) /* else the address itself is what is not there */
+      c->word[i] = *(const volatile u32 *)at;
+  }
+}
+static void seen_log(void) {
+  if (nseen && !seen[nseen - 1].nth)
+    nseen--; /* its report came */
+  for (u32 i = 0; i < nseen; i++) {
+    const struct crash_seen *c = &seen[i];
+    con_log(CON_RED, "%s: thread %u epc %08x cause %08x address %08x status %08x", c->nth ? "fault in its report" : "exception",
+            c->tid, c->epc, c->cause, c->badvaddr, c->status);
+    con_log(CON_RED, "  ra %08x sp %08x asid %u core off %08x", c->ra, c->sp, c->asid, c->core_off);
+    con_log(CON_RED, "  code %08x %08x %08x in memory %08x %08x %08x", c->word[0], c->word[1], c->word[2], c->mem[0],
+            c->mem[1], c->mem[2]);
+  }
+  nseen = 0;
+}
+
 /* In the report of exception.c, on the kernel's stack. */
 void mx__crash_kept(struct mx_crash *c) {
   const char *const *np = exec_note();
@@ -869,6 +914,7 @@ void hang_log(void) {
               t[5], t[0], t[1], t[4], t[2], (int)t[3]);
     shown = t[5];
   }
+  seen_log();
   if (!hang_n)
     return;
   con_log(CON_YELLOW, "before the restart (a reset while a program ran):");

@@ -1217,15 +1217,16 @@ static const char **program_note;
 const char *const *exec_note(void) { return program_note; }
 /* Called by every libmxk program: its SIF is the kernel's, so the kernel's
    reports may go to the tty too. note: 0, the VM being the kernel's (a
-   program of version 3 has its own). */
-void mx__vm_handlers_again(void);
+   program of version 3 has its own). With the kernel's VM on, the kernel's
+   exception handlers stay as they are (set at its boot, the VM's in front):
+   setting them again here had a moment, with interrupts on, in which a TLB
+   miss of any process went to the crash report in place of the VM (a
+   program started beside hung the PS2 now and then, or ended the shell). */
 static void exception_setup(const char **note) {
   if (!side_self()) /* the front's crash report: not one beside's (version 67) */
     program_note = note;
-  mx_exception_init();
-  /* a program beside has VM (phase 3a): its handlers in front again */
-  if (VM_KEPT)
-    mx__vm_handlers_again();
+  if (!VM_KEPT)
+    mx_exception_init();
   mx_debug_sinks(MX_SINK_SIO | MX_SINK_TTY);
 }
 
@@ -1761,6 +1762,8 @@ int exec_elf_side(int argc, const char *args, u32 args_len, int front_first) {
   set_args_in(&a, argc < 1 ? 1 : argc, args, args_len);
   const char *path = a.argv[0];
   con_log(CON_WHITE, "exec %s beside", path);
+  if (!strncmp(path, "host:", 5))
+    hang_log(); /* as exec_elf: the host listens (its runs come this way since version 67) */
   if (!vm_boot || npark == MAX_PARK)
     return side_fail(-1, path, "no room beside", 0, 0);
 

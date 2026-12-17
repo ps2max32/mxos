@@ -56,7 +56,10 @@ What it adds to ps2link:
   20 it takes ps2client's `execee` and ping, which the kernel passes on to
   it; the kernel serves the other commands, and all of them while no service
   runs.
-- A shell: `mc0:/MXOS/MXSHELL.ELF`, if it is there, is started at boot and
+- A shell: the program the setting `shell.path` names, by default
+  `MXSHELL/MXSHELL.ELF` in the system folder (`PS2MAX` on an SD card, a USB
+  drive or the HDD, where the store installs and updates it; not on the
+  memory card), if it is there, is started at boot and
   after each program it started (`mx_loader_launch`). A game built on
   maxsdk for kernel version 9 runs beside it instead: the shell waits in
   memory (its core at the top, under its own ASID) and goes on at once when
@@ -94,7 +97,7 @@ command, the VU register dumps.
 
 ```
 make all           # build/apps/mxos/MXKERNEL.ELF
-make shell         # mxshell into build/apps/mxos/MXOS
+make shell         # MXLINK.ELF into build/apps/mxos/MXOS, mxshell into build/apps/mxos/PS2MAX/mxshell
 ```
 
 - `MXKERNEL.ELF`: resident in the last MiB of main memory
@@ -114,7 +117,7 @@ make shell         # mxshell into build/apps/mxos/MXOS
   The kernel reads its modules, its settings and its shell from the directory
   it was started from (`argv[0]`'s); started from `host:`, or without
   `chime.irx` there, from `MODULE_DIR`, `mc0:/MXOS/` (`make MODULE_DIR=...`). To try new
-  modules: copy them (and `MXSHELL.ELF`, `MXLINK.ELF` with a `SERVICES.CFG`
+  modules: copy them (and `MXLINK.ELF` with a `SERVICES.CFG`
   naming it there) with `MXKERNEL.ELF` to a
   directory of their own, e.g. `mc0:/MXOS/NEW`, and boot that kernel as the
   one-shot (`once mc0: mc?:/MXOS/NEW/MXKERNEL.ELF`): if it fails, a reset boots
