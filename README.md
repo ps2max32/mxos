@@ -118,7 +118,7 @@ make shell         # MXLINK.ELF into build/apps/mxos/MXOS, mxshell into build/ap
   it was started from (`argv[0]`'s); started from `host:`, or without
   `chime.irx` there, from `MODULE_DIR`, `mc0:/MXOS/` (`make MODULE_DIR=...`). To try new
   modules: copy them (and `MXLINK.ELF` with a `SERVICES.CFG`
-  naming it there) with `MXKERNEL.ELF` to a
+  naming it there, and `SHELL.CFG` with the shell's path in the system folder) with `MXKERNEL.ELF` to a
   directory of their own, e.g. `mc0:/MXOS/NEW`, and boot that kernel as the
   one-shot (`once mc0: mc?:/MXOS/NEW/MXKERNEL.ELF`): if it fails, a reset boots
   the default. The memory card driver is maxsdk's `mxmc` (16 open files).
@@ -144,4 +144,4 @@ Fill `mc0:/MXOS` first: `make mxos-fill`, then from the directory holding
 Copy `MXKERNEL.ELF` to a memory card and have your boot loader start it, as
 with ps2link; keep the file it replaces, to go back to if the new one does
 not start. The network address: `IPCONFIG.DAT` next to the ELF (`ip mask
-gw`), else 192.168.1.10.
+gw`), else the router gives one (DHCP).

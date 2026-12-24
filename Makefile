@@ -207,6 +207,7 @@ shell: mxlink-iop
 	cp $(OUT)/mxlink/mxlink.elf $(OUT)/MXOS/MXLINK.ELF
 	cp icon/icon.sys icon/MXOS.ICN $(OUT)/MXOS/
 	printf 'MXLINK.ELF\n' > $(OUT)/MXOS/SERVICES.CFG
+	printf 'mxshell/MXSHELL.ELF\n' > $(OUT)/MXOS/SHELL.CFG
 
 # INIT.ELF, the boot script's program (init/; kernel version 46): beside the
 # kernel in its directory, with an RC.SH there

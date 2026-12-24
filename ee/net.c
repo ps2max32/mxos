@@ -77,9 +77,12 @@ static u32 setting_addr(const char *key) {
   return ksetting_get(key, v, sizeof v) > 0 ? addr_of(v) : 0;
 }
 
+/* net.mode; without it DHCP, unless an address is set (IPCONFIG.DAT's) */
 static int dhcp_wanted(void) {
   char v[MX_SETTING_VALUE];
-  return ksetting_get("net.mode", v, sizeof v) > 0 && !strcmp(v, "dhcp");
+  if (ksetting_get("net.mode", v, sizeof v) > 0)
+    return !strcmp(v, "dhcp");
+  return !setting_addr("net.ip");
 }
 
 /* the settings to the stack; only what differs (force: anyway) */

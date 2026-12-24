@@ -57,6 +57,24 @@ static void iop_mode(void) {
 #endif
 }
 
+/* The file at its full size, and closed once at it: the VM keeps it open until
+   the power goes, and FAT and exFAT write a file's size and first cluster
+   when it is closed. Grown while in use only, it was 0 bytes long at the
+   next boot and its clusters were lost: the size of it at every boot. */
+static void full_size(const char *path, u32 bytes) {
+  static const u8 zero;
+  int fd = mx_fio_open(path, 3 /* RDWR */ | MX_FIO_CREAT);
+  if (fd < 0)
+    return; /* mx__vm_swap_open says so */
+  int size = mx_fio_lseek(fd, 0, 2), r = 0;
+  if (size >= 0 && (u32)size < bytes) {
+    r = mx_fio_lseek(fd, (int)bytes - 1, 0) == (int)bytes - 1 ? mx_fio_write(fd, &zero, 1) : -1;
+    con_log(r < 0 ? CON_RED : CON_GREY, "swap: %s: %d bytes, made %u MB%s", path, size, bytes >> 20,
+            r < 0 ? ": failed" : "");
+  }
+  mx_fio_close(fd);
+}
+
 /* the file attached to the VM: 0, or -1 */
 static int attach(void) {
   iop_mode();
@@ -70,6 +88,7 @@ static int attach(void) {
   if (fd >= 0)
     mx_fio_close(fd);
   state = MX_SWAP_CREATING;
+  full_size(path, bytes);
   mx__vm_swap_size(bytes);
   extern const char *mx__loader_swap;
   mx__loader_swap = path;
