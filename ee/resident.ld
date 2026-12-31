@@ -108,6 +108,11 @@ SECTIONS {
     *libmxkern.a:pad.c.o(.bss.mx.lines)
     . = ALIGN(64);
     __proc_bss_start = .;
+    /* mx_sbrk starts at the end of each process's VM image. A child may load a
+       smaller ELF before its parent makes its first allocation. */
+    __image_bounds_start = .;
+    *libmxkern.a:image.c.o(.bss.image_lo .bss.image_hi)
+    __image_bounds_end = .;
     *libmxkern.a:heap.c.o(.bss .bss.* COMMON)
     *libmxkern.a:mem.c.o(.bss .bss.* COMMON)
     /* exception.c's but its stack (in use only within an exception), by
@@ -165,3 +170,6 @@ ASSERT(__proc_data_end - __proc_data_start + __proc_bss_end - __proc_bss_start +
        __prog_bss_end - __home_bss_start <= 4608,
        "a process's copy of the kernel's state is over mxlink.h's KSTATE_MAX")
 ASSERT(__loaded_end <= __mx_top - 0x40000, "the kernel's loaded data reaches where mxboot runs")
+
+ASSERT(__image_bounds_end - __image_bounds_start == 8,
+       "VM image bounds must be in per-process state")
